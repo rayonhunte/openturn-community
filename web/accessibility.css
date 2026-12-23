@@ -1,0 +1,90 @@
+/* Shared readability and keyboard corrections; preserve the existing layout and identity. */
+.skip-link{position:fixed;left:12px;top:8px;z-index:1000;background:#fff;color:var(--brand,#164b40);padding:12px;border:2px solid var(--brand,#164b40);transform:translateY(-160%)}
+.skip-link:focus{transform:none}
+.skip-link:not(:focus){clip-path:inset(50%)}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}
+button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,dialog:focus-visible{outline:3px solid var(--brand,#174d40);outline-offset:3px}
+main:focus,h1:focus{outline:none}
+main:focus-visible,h1:focus-visible{outline:2px solid var(--brand,#174d40);outline-offset:4px}
+p,small,label,.muted,.mini-note,.forecast,.availability-note,.card-heading p,.grow small,.service-choice small,.service-choice>span:last-child,.ticket-top,.ticket-detail,.reservation-note,dl,dd,.event small,.event-type,.demo-clock,.demo-clock small,.breadcrumb,.eyebrow,.step small,.step-count,.stat small,.stat>span:not(.stat-icon){color:#4c5d50}
+.note,.note p,.note strong,.error,.error button{color:#3e503e}
+.note a{text-decoration:underline}
+.badge,.badge.waiting,.badge.completed{color:#36562b}
+.badge.called,.badge.serving{color:#725015}
+.badge.booked{color:#354f87}
+.badge.cancelled,.danger{color:#87402b}
+input,select{color:#253b35;border-color:#6b7c6b}
+input::placeholder{color:#526052;opacity:1}
+.hero p{color:#d6e4d8}.hero .pill{color:#e1ecd7}.hero .eyebrow{color:#d6e4d8}
+.public-board .eyebrow,.public-board p,.public-board span{color:#d6e4d8}
+.public-board .board-tickets>h2{color:#fff}
+.modal{margin:auto;max-height:calc(100dvh - 32px);overflow:auto;color:#253b35}
+.modal::backdrop{background:#0c271b90}
+.modal-close{min-width:32px;min-height:32px}
+.availability-note{margin:12px 0;line-height:1.6;font-size:14px}
+.ticket-context{display:contents}
+.secure-app h1{margin-bottom:8px}
+.secure-app .ticket-row strong{overflow-wrap:anywhere}
+.secure-app button,.secure-app input,.secure-app select{white-space:normal}
+.secure-app .slots>button{min-height:44px;max-width:100%;overflow-wrap:anywhere}
+.secure-app label{font-size:14px}.secure-app p,.secure-app .mini-note{font-size:14px}
+.secure-app .btn{font-size:13px}
+@media(max-width:560px){.btn,.nav,.icon-btn,.slots>button{min-height:44px}.secure-app .slots{overflow:visible;max-height:none}.secure-app .ticket-row{align-items:flex-start}.form-row{flex-wrap:wrap}.form-row label{min-width:100px}.secure-app input[type=checkbox]{min-width:24px;min-height:24px}.modal{padding:22px}}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;transition:none!important}}
+
+/* Small informational text and focus on dark surfaces need the same contrast care. */
+.workspace small,.nav-label,.nav,.nav-count,.profile small,.powered,.live,.fiction,.fiction-detail,.expiry,.sandbox p,.text-link,.step>span,.slots small,footer,footer>span:first-child,footer>span:first-child span,footer>span:last-child{color:#435744}
+.modal-close{color:#435744}.radio{border-color:#6b7c6b}
+.hero button:focus-visible,.hero a:focus-visible,.public-board button:focus-visible,.public-board a:focus-visible{outline-color:#eaf5d5}
+
+.workspace-clock{font-size:13px;margin-top:8px;line-height:1.6}
+
+/* Legibility: helper copy, badges and labels stay readable at desktop and phone sizes alike
+   (these override smaller sizes that style.css sets inside its narrow-screen media queries). */
+small,.grow small,.service-choice small{font-size:12px}
+.stat small,.demo-clock small{font-size:11px}
+.eyebrow{font-size:11px}
+.badge{font-size:11px;font-weight:600;text-transform:none}
+.note p,.join-panel p,.my-ticket>p,.ticket-detail,.active-ticket p{font-size:13px}
+.mini-note,.muted{font-size:12px}
+.btn{font-size:12px}.btn.small{font-size:11px}
+.segmented>button{font-size:13px;min-height:40px;color:#3e503e}
+.segmented>button:not(.selected):hover{background:#ffffff80}
+.heading-actions>.btn.clock-advance{display:inline-flex}
+
+/* Why an action is limited, right beside it. */
+.availability-note{padding:12px 16px;border-radius:7px;background:#f0f3e9;border-left:4px solid #6a8755}
+.availability-note strong{color:#253b35}
+.availability-note.closed,.availability-note.paused{background:#fff6e6;border-left-color:#a4823f}
+.availability-note.expired{background:#f5e9e5;border-left-color:#87402b}
+.action-note{font-size:13px;line-height:1.5;color:#4d3a10;background:#fff6e6;border:1px solid #ecd9b5;border-radius:6px;padding:10px 12px;margin:0 0 12px;text-align:left}
+.calendar-zone{font-size:13px;line-height:1.6;margin:0 0 18px;padding:14px;border:1px solid #d7dfd2;border-radius:10px;background:#f7faf5}
+.calendar-zone .time-zone{margin:0}.calendar-zone .time-zone select{max-width:100%}
+
+/* Ticket lifecycle: the same four steps for customers, staff and the board. */
+.lifecycle{list-style:none;counter-reset:step;padding:0;margin:18px 0 0;display:grid;gap:10px}
+.lifecycle li{display:grid;grid-template-columns:24px 1fr;gap:2px 10px;font-size:12px;line-height:1.5}
+.lifecycle li::before{counter-increment:step;content:counter(step);grid-row:span 2;width:24px;height:24px;border-radius:50%;background:#edf4e5;color:#36562b;display:grid;place-items:center;font-weight:600;font-size:12px}
+.lifecycle strong{font-size:13px;color:#253b35}
+.lifecycle span{color:#4c5d50}
+.bay-state{color:#4c5d50}
+.active-ticket .overrun{color:#5a4314;background:#fff1db;padding:8px 10px;border-radius:6px;font-weight:550}
+.active-ticket .row-actions,.active-ticket>div{display:flex;gap:8px;flex-wrap:wrap}
+
+/* Public board: bay names read from a distance; called tickets stand out from those in service. */
+.board-tickets .board-bay{font-size:30px;font-weight:600;color:#fff}
+.board-tickets .board-status{display:inline-block;font-size:15px;color:#d6e4d8}
+.board-ticket.called .board-status{background:#f2c66d;color:#1d2b10;padding:4px 12px;border-radius:999px;font-weight:600}
+.board-display{min-height:calc(100vh - 42px);background:#123c32;padding:4vh 4vw;display:flex;flex-direction:column;gap:3vh;box-sizing:border-box}
+.board-display .board{display:flex;flex-direction:column;gap:3vh;flex:1}
+.board-display .public-board{flex:1;display:flex;flex-direction:column;justify-content:center;margin:0}
+.board.large .public-board>.eyebrow{font-size:clamp(16px,1.6vw,28px)}
+.board.large .board-tickets{gap:6vw}
+.board.large .board-tickets h2{font-size:clamp(88px,11vw,200px);letter-spacing:-2px}
+.board.large .board-tickets .board-bay{font-size:clamp(40px,5vw,96px)}
+.board.large .board-tickets .board-status{font-size:clamp(20px,2.2vw,40px)}
+.board.large .card h2{font-size:clamp(22px,2vw,36px)}
+.board.large .board-waiting span{font-size:clamp(28px,3vw,56px);color:#36562b}
+.board-display-foot{color:#d6e4d8;font-size:15px;text-align:center;margin:0}
+.board-display-foot a{color:#fff}
+@media(max-width:800px){.demo-clock{flex-wrap:wrap;justify-content:flex-end;white-space:normal;max-width:190px;text-align:right}.demo-clock small{position:static;flex-basis:100%;display:block;white-space:normal}}

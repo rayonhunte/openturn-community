@@ -1,0 +1,22 @@
+OpenTurn
+Copyright (C) 2026 Rayon Hunte
+
+OpenTurn is free software: you can redistribute it and/or modify it under the terms of the GNU Affero General
+Public License, version 3 only, as published by the Free Software Foundation. It comes with ABSOLUTELY NO
+WARRANTY. The full terms are in the LICENSE file.
+
+Additional terms under section 7 of that license:
+
+1. (Section 7(b)) You must keep this notice in copies and in modified versions. The app shows the notice
+   "OpenTurn by HunteInvest" on its pages as part of its legal notices. An unmodified copy must keep showing it.
+   A modified version must show "Based on OpenTurn by HunteInvest" in the same place. You may add your own
+   notices next to it.
+2. (Section 7(c)) You must not misrepresent the origin of OpenTurn. Mark modified versions, in a reasonable way,
+   as different from the original.
+3. (Section 7(e)) No right is granted to use the names or logos "OpenTurn" or "HunteInvest" as your own
+   trademarks. See TRADEMARKS.md.
+
+If people use a version you modified over a network, section 13 requires you to offer them its source code. Set
+OPENTURN_SOURCE_URL to where they can get it; the app shows that link on its pages.
+
+Other license terms are available from the copyright holder on request: help@hunteinvest.com

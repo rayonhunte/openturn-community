@@ -1,0 +1,14 @@
+name: Feature request
+description: Something OpenTurn should do
+labels: [feature]
+body:
+  - type: textarea
+    id: need
+    attributes: {label: What are you trying to do?, description: Describe the situation at your business. Leave out customer details.}
+    validations: {required: true}
+  - type: textarea
+    id: today
+    attributes: {label: What do you do today instead?}
+  - type: textarea
+    id: idea
+    attributes: {label: What would help?}

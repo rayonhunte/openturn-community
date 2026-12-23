@@ -1,0 +1,186 @@
+# OpenTurn on your own machine. Start with docs/self-hosting.md; every setting comes from settings.env.
+name: openturn
+
+x-hardened: &hardened
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging: {driver: json-file, options: {max-size: 10m, max-file: "3"}}
+
+x-database: &database
+  OPENTURN_RUNTIME: self-hosted
+  OPENTURN_DB_HOST: ${OPENTURN_DB_HOST:-db}
+  OPENTURN_DB_NAME: ${OPENTURN_DB_NAME:-openturn}
+
+services:
+  proxy:
+    <<: *hardened
+    image: ${OPENTURN_PROXY_IMAGE:-openturn-proxy:local}
+    build: {context: .., target: proxy}
+    environment:
+      OPENTURN_ORIGIN: ${OPENTURN_ORIGIN:?set it in settings.env}
+      OPENTURN_HOSTNAME: ${OPENTURN_HOSTNAME:?set it in settings.env}
+      OPENTURN_CERTIFICATE: ${OPENTURN_CERTIFICATE:?set it to acme or internal in settings.env}
+      OPENTURN_HTTP_PORT: ${OPENTURN_HTTP_PORT:-80}
+      OPENTURN_HTTPS_PORT: ${OPENTURN_HTTPS_PORT:-443}
+    ports:
+      # IPv4 only: Docker hides the visitor's address on its IPv6 path, which would merge their rate limits.
+      - "${OPENTURN_BIND_ADDRESS:-0.0.0.0}:${OPENTURN_HTTP_PORT:-80}:${OPENTURN_HTTP_PORT:-80}"
+      - "${OPENTURN_BIND_ADDRESS:-0.0.0.0}:${OPENTURN_HTTPS_PORT:-443}:${OPENTURN_HTTPS_PORT:-443}"
+    volumes: [certificates:/data]
+    tmpfs: ["/config:uid=10001,gid=10001,mode=0700", /tmp]
+    networks:
+      public: {}
+      # The last address of the range: Docker hands out the others from the start.
+      edge: {ipv4_address: "${OPENTURN_PROXY_ADDRESS:-10.231.77.6}"}
+    healthcheck:
+      # Listening means its settings were accepted; a certificate can still be on its way.
+      test: [CMD-SHELL, 'nc -z 127.0.0.1 "$$OPENTURN_HTTPS_PORT"']
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+      start_interval: 1s
+    depends_on:
+      web: {condition: service_healthy}
+
+  web:
+    <<: *hardened
+    image: ${OPENTURN_WEB_IMAGE:-openturn-web:local}
+    build: {context: .., target: web}
+    environment:
+      <<: *database
+      OPENTURN_AUTH_PROVIDER: local
+      OPENTURN_AUTH_ORIGIN: ${OPENTURN_ORIGIN:?set it in settings.env}
+      OPENTURN_TRUSTED_PROXY: ${OPENTURN_PROXY_ADDRESS:-10.231.77.6}
+      OPENTURN_SESSION_KEYS: ${OPENTURN_SESSION_KEYS:?set it in settings.env}
+      OPENTURN_IDENTITY_KEYS: ${OPENTURN_IDENTITY_KEYS:?set it in settings.env}
+      OPENTURN_SOURCE_URL: ${OPENTURN_SOURCE_URL:-}
+      OPENTURN_TICKET_RETENTION_DAYS: ${OPENTURN_TICKET_RETENTION_DAYS:-90}
+      OPENTURN_PRIVACY_CONTACT: ${OPENTURN_PRIVACY_CONTACT:-}
+      OPENTURN_LANGUAGE: ${OPENTURN_LANGUAGE:-en}
+      OPENTURN_STOP_KEY: ${OPENTURN_STOP_KEY:?set it in settings.env}  # Keeps stop links working in mail already sent.
+      OPENTURN_POSTGRES_URL: "postgresql+psycopg://openturn_web_login:${OPENTURN_WEB_DB_PASSWORD:?set it in settings.env}@${OPENTURN_DB_HOST:-db}:5432/${OPENTURN_DB_NAME:-openturn}"
+      OPENTURN_IDENTITY_POSTGRES_URL: "postgresql+psycopg://openturn_identity_login:${OPENTURN_IDENTITY_DB_PASSWORD:?set it in settings.env}@${OPENTURN_DB_HOST:-db}:5432/${OPENTURN_DB_NAME:-openturn}"
+    tmpfs: ["/tmp:size=16m,noexec,nosuid"]
+    networks: [edge, data]
+    stop_grace_period: 12s
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request as u; u.urlopen('http://127.0.0.1:8080/ready', timeout=5)"]
+      interval: 10s
+      timeout: 6s
+      retries: 6
+      start_period: 30s
+    depends_on:
+      setup: {condition: service_completed_successfully}
+
+  jobs:
+    <<: *hardened
+    image: &operator ${OPENTURN_OPERATOR_IMAGE:-openturn-operator:local}
+    build: &build {context: .., target: operator}
+    command: [python, -m, backend.jobs]
+    environment:
+      <<: *database
+      OPENTURN_TICKET_RETENTION_DAYS: ${OPENTURN_TICKET_RETENTION_DAYS:-90}
+      OPENTURN_MAINTENANCE_POSTGRES_URL: "postgresql+psycopg://openturn_cleanup_login:${OPENTURN_CLEANUP_DB_PASSWORD:?set it in settings.env}@${OPENTURN_DB_HOST:-db}:5432/${OPENTURN_DB_NAME:-openturn}"
+      OPENTURN_AUTH_CLEANUP_POSTGRES_URL: "postgresql+psycopg://openturn_auth_cleanup_login:${OPENTURN_AUTH_CLEANUP_DB_PASSWORD:?set it in settings.env}@${OPENTURN_DB_HOST:-db}:5432/${OPENTURN_DB_NAME:-openturn}"
+      OPENTURN_NOTIFIER_URL: "postgresql+psycopg://openturn_notifier_login:${OPENTURN_NOTIFIER_DB_PASSWORD:?set it in settings.env}@${OPENTURN_DB_HOST:-db}:5432/${OPENTURN_DB_NAME:-openturn}"
+      OPENTURN_LANGUAGE: ${OPENTURN_LANGUAGE:-en}
+    tmpfs: ["/tmp:size=16m,noexec,nosuid"]
+    networks: [data]
+    healthcheck:
+      test: [CMD, python, -m, backend.jobs, healthy]
+      interval: 30s
+      timeout: 10s
+      retries: 2
+      start_period: 90s
+      start_interval: 2s
+    depends_on:
+      setup: {condition: service_completed_successfully}
+
+  # Runs once at every start, and for the owner's commands (docker compose run). The only service with the
+  # database owner's login.
+  setup:
+    <<: *hardened
+    restart: "no"
+    image: *operator
+    build: *build
+    command: [python, -m, backend.selfhost]
+    environment:
+      <<: *database
+      OPENTURN_AUTH_PROVIDER: local
+      OPENTURN_AUTH_ORIGIN: ${OPENTURN_ORIGIN:?set it in settings.env}
+      OPENTURN_TENANT_ID: ${OPENTURN_TENANT_ID:?set it in settings.env}
+      OPENTURN_WORKSPACE_ID: ${OPENTURN_WORKSPACE_ID:?set it in settings.env}
+      OPENTURN_MIGRATION_POSTGRES_URL: &owner "postgresql+psycopg://${OPENTURN_DB_OWNER:-openturn_owner}:${OPENTURN_OWNER_DB_PASSWORD:?set it in settings.env}@${OPENTURN_DB_HOST:-db}:5432/${OPENTURN_DB_NAME:-openturn}"
+      OPENTURN_OPERATOR_POSTGRES_URL: *owner
+      OPENTURN_POSTGRES_URL: *owner
+      OPENTURN_WEB_DB_PASSWORD: ${OPENTURN_WEB_DB_PASSWORD}
+      OPENTURN_IDENTITY_DB_PASSWORD: ${OPENTURN_IDENTITY_DB_PASSWORD}
+      OPENTURN_CLEANUP_DB_PASSWORD: ${OPENTURN_CLEANUP_DB_PASSWORD}
+      OPENTURN_AUTH_CLEANUP_DB_PASSWORD: ${OPENTURN_AUTH_CLEANUP_DB_PASSWORD}
+      OPENTURN_NOTIFIER_DB_PASSWORD: ${OPENTURN_NOTIFIER_DB_PASSWORD}
+    tmpfs: ["/tmp:size=16m,noexec,nosuid"]
+    networks: [data]
+    depends_on:
+      db: {condition: service_healthy, required: false}
+
+  # Only while ./openturn install waits for the owner; see backend/setup_page.py. It exits by itself.
+  setup-page:
+    <<: *hardened
+    profiles: [setup]
+    restart: "no"
+    image: *operator
+    build: *build
+    command: [python, -m, backend.setup_page]
+    environment:
+      <<: *database
+      OPENTURN_AUTH_ORIGIN: ${OPENTURN_ORIGIN:?set it in settings.env}
+      OPENTURN_TRUSTED_PROXY: ${OPENTURN_PROXY_ADDRESS:-10.231.77.6}
+      OPENTURN_TENANT_ID: ${OPENTURN_TENANT_ID:?set it in settings.env}
+      OPENTURN_WORKSPACE_ID: ${OPENTURN_WORKSPACE_ID:?set it in settings.env}
+      OPENTURN_OPERATOR_POSTGRES_URL: *owner
+      OPENTURN_SETUP_CODE_DIGEST: ${OPENTURN_SETUP_CODE_DIGEST:-}
+      OPENTURN_LANGUAGE: ${OPENTURN_LANGUAGE:-en}
+    tmpfs: ["/tmp:size=16m,noexec,nosuid"]
+    networks: [edge, data]
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request as u; u.urlopen('http://127.0.0.1:8080/health', timeout=5)"]
+      interval: 5s
+      timeout: 6s
+      retries: 12
+
+  db:
+    <<: *hardened
+    image: postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24
+    user: postgres
+    environment:
+      POSTGRES_USER: ${OPENTURN_DB_OWNER:-openturn_owner}
+      POSTGRES_PASSWORD: ${OPENTURN_OWNER_DB_PASSWORD:?set it in settings.env}
+      POSTGRES_DB: ${OPENTURN_DB_NAME:-openturn}
+    volumes: [database:/var/lib/postgresql/data]
+    tmpfs: ["/var/run/postgresql:uid=70,gid=70,mode=0750", /tmp]
+    shm_size: 128m
+    networks: [data]
+    stop_grace_period: 60s
+    healthcheck:
+      # Over TCP: the first-run setup server listens only on its socket and must not count as ready.
+      test: [CMD-SHELL, 'pg_isready -q -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
+
+networks:
+  public: {}
+  # Only the proxy and the web app. Neither this network nor the next can reach the internet.
+  edge:
+    internal: true
+    ipam: {config: [{subnet: "${OPENTURN_EDGE_SUBNET:-10.231.77.0/29}"}]}
+  data:
+    internal: true
+
+volumes:
+  database: {}
+  certificates: {}

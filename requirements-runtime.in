@@ -1,0 +1,11 @@
+# Image runtime/operator tooling only. Existing application versions remain unchanged.
+fastapi==0.156.4
+uvicorn==0.54.0
+SQLAlchemy==2.1.5
+pydantic==2.14.1
+starlette==1.9.0
+psycopg[binary]==3.3.6
+httpx==0.28.1
+PyJWT[crypto]==2.15.1
+cryptography==50.0.2
+alembic==1.20.0

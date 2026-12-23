@@ -1,0 +1,20 @@
+/* First-visit demo start page (not the static /welcome page). Text colors follow the contrast values in accessibility.css. */
+.landing{max-width:980px;margin:0 auto;padding:28px 16px 64px}
+.landing-top{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;margin-bottom:22px}
+.landing-top nav{display:flex;align-items:center;gap:16px}
+.landing-top nav>a:not(.btn){font-size:13px;color:#2f5139}
+.landing-top .btn{text-decoration:none;color:#253b35;font-size:12px;min-height:36px}
+.start-intro{display:flex;align-items:flex-end;justify-content:space-between;gap:20px;flex-wrap:wrap;margin-bottom:21px}
+.start-intro h1{font-size:30px;line-height:1.2;letter-spacing:-.8px;margin:0 0 8px}
+.start-intro p{font-size:14px;line-height:1.6;max-width:520px;margin:0}
+.landing-actions{display:flex;flex-wrap:wrap;gap:12px}
+.landing-actions .btn{text-decoration:none;font-size:13px;padding:12px 16px;min-height:44px}
+.landing .error{display:block;margin-bottom:16px}
+.landing .tour-cards h2,.landing-points h2{font-size:16px}
+.landing-points{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+.landing-points h2{margin:12px 0 6px}
+.landing-points p{font-size:13px;line-height:1.6}
+.landing .create-card{max-width:620px;margin:12px auto 0;scroll-margin-top:16px}
+.landing .create-card h2{font-size:24px;margin:0 0 10px}
+.landing .create-card:focus{outline:none}
+@media(max-width:760px){.landing-points{grid-template-columns:1fr;gap:0}.start-intro h1{font-size:26px}.landing-actions .btn{flex:1 1 100%}.landing-top .btn{display:none}}

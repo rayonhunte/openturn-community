@@ -1,0 +1,98 @@
+name: Regression and security
+on:
+  pull_request:
+    branches: [dev]
+  push:
+    branches: [dev]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: openturn-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  validation:
+    if: vars.OPENTURN_CI_ENABLED == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12.13'
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.19.0'
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: '1.4.3'
+          no-cache: true
+      - name: Install committed locks
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r requirements-ci.lock.txt
+          bun install --frozen-lockfile --ignore-scripts
+      - name: Validate workflow, frontend and guard tests
+        run: python -m ci.checks
+      - name: Scan secrets and dependency advisories
+        if: ${{ !cancelled() }}
+        run: python -m ci.security
+      - name: Verify sanitized failure summaries
+        if: ${{ failure() && !cancelled() }}
+        id: reports
+        run: python -m ci.report
+      - name: Retain bounded failure summaries for seven days
+        if: ${{ failure() && steps.reports.outcome == 'success' && !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: validation-summary
+          path: evidence/ci-summary/*.json
+          retention-days: 7
+          if-no-files-found: error
+          include-hidden-files: false
+  integration:
+    needs: validation
+    if: vars.OPENTURN_CI_ENABLED == 'true' && needs.validation.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12.13'
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.19.0'
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: '1.4.3'
+          no-cache: true
+      - name: Install committed locks and locked Chromium
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r requirements-ci.lock.txt
+          bun install --frozen-lockfile --ignore-scripts
+          node node_modules/playwright/cli.js install --with-deps chromium
+      - name: Run PostgreSQL, provider, browser and container regressions
+        run: python -m ci.integration --pull
+      - name: Clean recorded disposable resources after interruption
+        if: always()
+        run: python -m ci.cleanup
+      - name: Verify sanitized failure summary
+        if: ${{ failure() && !cancelled() }}
+        id: reports
+        run: python -m ci.report
+      - name: Retain bounded failure summary for seven days
+        if: ${{ failure() && steps.reports.outcome == 'success' && !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: integration-summary
+          path: evidence/ci-summary/*.json
+          retention-days: 7
+          if-no-files-found: error
+          include-hidden-files: false

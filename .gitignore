@@ -1,0 +1,54 @@
+# Credentials and local configuration
+.env
+.env.*
+!.env.example
+/selfhost/settings.env*
+/selfhost/backups/
+/selfhost/.installed-version
+/selfhost/.restore-unfinished
+/selfhost/.openturn-work.*/
+/selfhost/mail-authority-*.crt
+*.pem
+*.key
+*.p12
+*.pfx
+*.credentials.json
+credentials.json
+secrets.*
+
+# Runtime data, generated evidence and machine-specific records
+/data/
+/evidence/
+/PROGRESS.md
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.db
+*.log
+
+# Local environments and build products
+.venv/
+.venv-postgres/
+.venv-ci/
+venv/
+node_modules/
+/tools/
+/dist/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+playwright-report/
+test-results/
+
+# Historical prototype kept locally, not part of the supported API
+/archive/
+
+# Editor / OS files
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

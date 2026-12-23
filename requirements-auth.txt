@@ -1,0 +1,5 @@
+# Optional secure-mode environment, independent of the SQLite demo.
+-r requirements-postgres.lock.txt
+httpx==0.28.1
+PyJWT[crypto]==2.15.1
+cryptography==50.0.2

@@ -1,0 +1,27 @@
+# Allowlisted context: local environments, credentials, data and evidence never reach the builder.
+# Name files, never folders: !folder/ would let in everything under it.
+**
+!Dockerfile
+!.dockerignore
+!LICENSE
+!NOTICE
+!THIRD_PARTY.md
+!package.json
+!bun.lock
+!requirements-runtime.lock.txt
+!backend/*.py
+!web/*.ts
+!web/*.tsx
+!web/text/*.ts
+!languages/*.json
+!web/*.css
+!web/index.html
+!web/landing.html
+!web/privacy.html
+!migrations/*.py
+!migrations/versions/*.py
+!alembic.ini
+!selfhost/Caddyfile
+**/__pycache__
+**/__pycache__/**
+**/*.pyc

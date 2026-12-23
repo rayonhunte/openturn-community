@@ -1,0 +1,23 @@
+# Customer email through your own mail server. ./openturn adds this file by itself when settings.env has
+# OPENTURN_SMTP_HOST. It gives the sending job, and nothing else, outbound network access.
+services:
+  jobs:
+    environment:
+      OPENTURN_EMAIL_PROVIDER: smtp
+      OPENTURN_EMAIL_FROM: ${OPENTURN_EMAIL_FROM:?set it in settings.env}
+      OPENTURN_EMAIL_ALLOWLIST: ${OPENTURN_EMAIL_ALLOWLIST:-everyone}
+      OPENTURN_PUBLIC_ORIGIN: ${OPENTURN_ORIGIN:?set it in settings.env}
+      OPENTURN_STOP_KEY: ${OPENTURN_STOP_KEY:?set it in settings.env}
+      OPENTURN_SMTP_HOST: ${OPENTURN_SMTP_HOST:?set it in settings.env}
+      OPENTURN_SMTP_PORT: ${OPENTURN_SMTP_PORT:-587}
+      OPENTURN_SMTP_SECURITY: ${OPENTURN_SMTP_SECURITY:-starttls}
+      OPENTURN_SMTP_USERNAME: ${OPENTURN_SMTP_USERNAME:-}
+      OPENTURN_SMTP_PASSWORD: ${OPENTURN_SMTP_PASSWORD:-}
+      OPENTURN_SMTP_CA: ${OPENTURN_SMTP_CA_FILE:+/run/openturn-smtp-ca.crt}
+    volumes:
+      - type: bind
+        source: ${OPENTURN_SMTP_CA_FILE:-/dev/null}
+        target: /run/openturn-smtp-ca.crt
+        read_only: true
+        bind: {create_host_path: false}  # A mistyped path is an error, not a new empty folder.
+    networks: [public]

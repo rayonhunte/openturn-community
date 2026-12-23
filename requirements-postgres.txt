@@ -1,0 +1,4 @@
+# Optional disposable PostgreSQL development/testing environment; keeps baseline pins.
+-r requirements.lock.txt
+psycopg[binary]==3.3.6
+alembic==1.20.0

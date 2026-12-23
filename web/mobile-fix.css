@@ -1,0 +1,5 @@
+/* Keep the illustration after the customer CTA on narrow screens. */
+@media(max-width:560px){
+ .hero{min-height:0}
+ .hero-art{position:relative;bottom:auto;right:auto;height:150px;margin-top:0}
+}

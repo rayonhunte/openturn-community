@@ -1,0 +1,607 @@
+#!/usr/bin/env bash
+# Install and run OpenTurn on this machine. Needs only Docker. Run without arguments for help.
+set -euo pipefail
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+SETTINGS=${OPENTURN_SETTINGS_FILE:-$HERE/settings.env}
+KEPT=$(dirname "$SETTINGS")               # Backups and the running version's name live beside the settings.
+WORK='' RESERVED=''
+trap '[ -z "$WORK" ] || rm -rf "$WORK"; [ -z "$RESERVED" ] || rm -f "$RESERVED"' EXIT
+UNFINISHED=$KEPT/.restore-unfinished       # Exists while restored data and its settings may not belong together.
+
+usage() {
+  command cat <<'TEXT'
+Usage: ./openturn COMMAND
+
+  install                  Set up OpenTurn, or continue an unfinished setup
+    --domain NAME            use this domain, e.g. queue.example.com
+    --local [ADDRESS]        no domain; ADDRESS is what other devices open (default: localhost)
+    --https-port N           use another port than 443 (--local only)
+    --http-port N            use another port than 80 (--local only)
+    --settings-only          write the settings file and stop, so you can edit it first
+  status                   Show whether everything is running
+  doctor                   Look for problems and say how to fix them
+  staff list               List staff accounts
+  staff add EMAIL admin|staff
+  staff role EMAIL admin|staff
+  staff reset-password EMAIL
+  staff reset-two-step EMAIL
+  staff disable EMAIL  |  staff enable EMAIL  |  staff sign-out-all
+  email test ADDRESS       Send yourself a test email
+  email on  |  email off   Let customers ask for email about their ticket
+  certificate [FILE]       Save the certificate other devices must trust (without a domain)
+  logs [SERVICE]           Show recent messages
+  start  |  stop           Start or stop OpenTurn; stopping keeps all data
+  backup [FILE]            Save everything, including the secret keys, to one file
+  restore FILE             Replace everything on this install with a backup
+    --yes                    do not ask first
+    --discard-current        do not save the current data first
+  upgrade                  After getting a newer version's files: back up, build, migrate, start
+    --no-backup              skip the backup (needed with your own PostgreSQL; back that up yourself)
+TEXT
+}
+
+say() { printf '%s\n' "$*"; }
+die() { printf 'Error: %s\n' "$*" >&2; exit 1; }
+setting() { sed -n "s/^$1=//p" "${2:-$SETTINGS}" | tail -n 1; }
+external() { [ -n "$(setting OPENTURN_DB_HOST)" ]; }
+mails() { [ -n "$(setting OPENTURN_SMTP_HOST)" ]; }
+compose() {
+  local files=(-f "$HERE/compose.yaml")
+  if external; then files+=(-f "$HERE/external-database.yaml"); fi
+  if mails; then files+=(-f "$HERE/email.yaml"); fi
+  docker compose "${files[@]}" --env-file "$SETTINGS" "$@"
+}
+installed() { [ -f "$SETTINGS" ] || die "OpenTurn is not installed here yet. Run: ./openturn install"; }
+consistent() { [ ! -f "$UNFINISHED" ] || die "A restore did not finish. $(command cat "$UNFINISHED")"; }
+hex() { head -c "$1" /dev/urandom | od -An -tx1 | tr -d ' \n'; }
+key() { head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '\n'; }
+uuid() {
+  local h; h=$(hex 16)
+  printf '%s-%s-4%s-a%s-%s' "${h:0:8}" "${h:8:4}" "${h:13:3}" "${h:17:3}" "${h:20:12}"
+}
+digest() { if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi | cut -d ' ' -f 1; }
+
+need_docker() {
+  command -v docker >/dev/null || die "Docker is not installed. See https://docs.docker.com/engine/install/"
+  docker info >/dev/null 2>&1 || die "Docker is not running, or you may not use it. Start it, or add yourself to the docker group and sign in again."
+  local version
+  version=$(docker compose version --short 2>/dev/null | sed 's/^v//') || true
+  [ -n "$version" ] || die "Docker Compose is missing. See https://docs.docker.com/compose/install/"
+  at_least "$version" 2 30 || die "Docker Compose $version is too old; 2.30 or newer is needed."
+}
+at_least() {
+  local major=${1%%.*} rest=${1#*.}
+  local minor=${rest%%.*}
+  [[ $major =~ ^[0-9]+$ && $minor =~ ^[0-9]+$ ]] || return 1
+  [ "$major" -gt "$2" ] || { [ "$major" -eq "$2" ] && [ "$minor" -ge "$3" ]; }
+}
+
+valid_domain() {
+  local label='[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
+  [ ${#1} -le 253 ] && [[ $1 =~ ^($label\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$ ]]
+}
+valid_local() {
+  local label='[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
+  [ ${#1} -le 253 ] && [[ $1 =~ ^$label(\.$label)*$ ]]
+}
+valid_port() { [[ $1 =~ ^[1-9][0-9]{0,4}$ ]] && [ "$1" -le 65535 ]; }
+
+fresh() { # a generated value for one setting, or failure when it is not one this script makes up
+  case $1 in
+    OPENTURN_*_ID) uuid ;;
+    OPENTURN_*_KEYS|OPENTURN_STOP_KEY) key ;;
+    OPENTURN_*_PASSWORD) hex 24 ;;
+    *) return 1 ;;
+  esac
+}
+complete_settings() { # add what a newer version needs; never touch a line that is there
+  local line name value
+  [ -z "$(tail -c 1 "$SETTINGS")" ] || printf '\n' >>"$SETTINGS"
+  while IFS= read -r line || [ -n "$line" ]; do
+    name=${line%%=*} value=${line#*=}
+    case $line in OPENTURN_*=*) ;; *) continue ;; esac
+    ! grep -q "^$name=" "$SETTINGS" || continue
+    [ -n "$value" ] || value=$(fresh "$name") || die "This version needs a new setting. Add $name to $SETTINGS as $HERE/settings.example.env describes."
+    printf '%s=%s\n' "$name" "$value" >>"$SETTINGS"
+    say "Added the new setting $name."
+  done <"$HERE/settings.example.env"
+}
+
+write_settings() { # hostname, certificate, https port, http port
+  local origin="https://$1" bind=0.0.0.0 line name value draft
+  [ "$3" = 443 ] || origin="$origin:$3"
+  case $1 in localhost|127.*) bind=127.0.0.1 ;; esac
+  draft=$(mktemp "$SETTINGS.XXXXXX")   # Private from the start, and complete before it gets its real name.
+  while IFS= read -r line || [ -n "$line" ]; do
+    name=${line%%=*}
+    case $line in
+      OPENTURN_ORIGIN=) value=$origin ;;
+      OPENTURN_HOSTNAME=) value=$1 ;;
+      OPENTURN_CERTIFICATE=) value=$2 ;;
+      OPENTURN_HTTPS_PORT=*) value=$3 ;;
+      OPENTURN_HTTP_PORT=*) value=$4 ;;
+      OPENTURN_BIND_ADDRESS=*) value=$bind ;;
+      OPENTURN_*=) value=$(fresh "$name") || { rm -f "$draft"; die "settings.example.env has a setting this script does not know: $name"; } ;;
+      *) printf '%s\n' "$line" >>"$draft"; continue ;;
+    esac
+    printf '%s=%s\n' "$name" "$value" >>"$draft"
+  done <"$HERE/settings.example.env"
+  chmod 600 "$draft"
+  mv -n "$draft" "$SETTINGS" || true
+  [ ! -e "$draft" ] || { rm -f "$draft"; die "$SETTINGS appeared while installing. Run the command again."; }
+}
+
+ask() { # question, default
+  local answer
+  [ -t 0 ] || die "Say how people will reach OpenTurn: --domain NAME, or --local [ADDRESS]."
+  read -r -p "$1" answer || true
+  printf '%s' "${answer:-$2}"
+}
+
+build() { [ -n "${OPENTURN_SKIP_BUILD:-}" ] || { say "Building OpenTurn. The first time takes a few minutes."; compose --profile setup build --quiet; }; }
+launch() {
+  compose up -d --no-build --wait --wait-timeout 240 || return 1
+  version >"$KEPT/.installed-version" || true
+}
+up() { launch || die "OpenTurn did not start. Run: ./openturn doctor"; }
+version() { git -C "$HERE" describe --tags --always 2>/dev/null || sed -n 's/^ *"version": *"\(.*\)".*/\1/p' "$HERE/../package.json"; }
+has_business() {
+  compose run --rm --no-deps -T setup python -m backend.setup_page exists 2>/dev/null
+}
+
+install() {
+  local host='' certificate='' https='' http='' only='' exists
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --domain) [ $# -ge 2 ] || die "--domain needs a name."; host=$2 certificate=acme; shift 2 ;;
+      --local) certificate=internal host=localhost; shift
+               if [ $# -gt 0 ] && [ "${1#--}" = "$1" ]; then host=$1; shift; fi ;;
+      --https-port) [ $# -ge 2 ] || die "--https-port needs a number."; https=$2; shift 2 ;;
+      --http-port) [ $# -ge 2 ] || die "--http-port needs a number."; http=$2; shift 2 ;;
+      --settings-only) only=yes; shift ;;
+      *) die "Unknown option: $1" ;;
+    esac
+  done
+  need_docker
+  consistent
+  if [ -f "$SETTINGS" ]; then
+    [ -z "$certificate$https$http" ] || die "OpenTurn is already configured for $(setting OPENTURN_ORIGIN). Change addresses in $SETTINGS, then run: ./openturn start"
+    say "Continuing with the settings in $SETTINGS."
+  else
+    if [ -z "$certificate" ]; then
+      say "How will people reach OpenTurn?"
+      say "  With a domain, customers can join from their own phones."
+      say "  Without one, it works on your own network, but every device must trust a certificate"
+      say "  first, and customers' phones will show a security warning."
+      host=$(ask "Domain name (leave empty for none): " "")
+      if [ -n "$host" ]; then certificate=acme
+      else certificate=internal; host=$(ask "Address other devices will open, such as 192.168.1.20 [localhost]: " localhost); fi
+    fi
+    host=$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')
+    if [ "$certificate" = acme ]; then
+      valid_domain "$host" || die "\"$host\" is not a domain name. Give only the name, such as queue.example.com."
+      [ -z "$https$http" ] || die "A domain needs the standard ports 80 and 443."
+    else
+      valid_local "$host" || die "\"$host\" is not a usable address. Give only a name or an IPv4 address."
+    fi
+    https=${https:-443} http=${http:-80}
+    { valid_port "$https" && valid_port "$http" && [ "$https" != "$http" ]; } || die "Use two different port numbers from 1 to 65535."
+    write_settings "$host" "$certificate" "$https" "$http"
+    say "Settings and generated secrets are in $SETTINGS. Keep a private copy."
+  fi
+  [ -z "$only" ] || { say "Edit the file if you need to, then run: ./openturn install"; return; }
+  build
+  say "Starting OpenTurn."
+  up
+  exists=$(has_business) || die "The database could not be read. Run: ./openturn doctor"
+  if [ "$exists" = yes ]; then
+    say "OpenTurn is running at $(setting OPENTURN_ORIGIN)"
+    return
+  fi
+  local code; code=$(hex 20)
+  OPENTURN_SETUP_CODE_DIGEST=$(printf '%s' "$code" | digest) \
+    compose --profile setup up -d --no-build --no-deps --force-recreate --wait --wait-timeout 60 setup-page \
+    || die "The setup page did not start. Run: ./openturn logs setup-page"
+  say ""
+  say "OpenTurn is running. Open this link within an hour to create your business:"
+  say ""
+  say "  $(setting OPENTURN_ORIGIN)/setup#code=$code"
+  say ""
+  [ "$(setting OPENTURN_CERTIFICATE)" = acme ] || say "Your browser will warn about the certificate. To stop that, run: ./openturn certificate"
+  say "If the link stops working, run ./openturn install again for a new one."
+}
+
+staff() {
+  installed
+  local action=${1:-}
+  case $action in
+    add|role) [ $# -eq 3 ] || die "Use: ./openturn staff $action EMAIL admin|staff"; set -- "$action" "$2" --role "$3" ;;
+    list|sign-out-all) [ $# -eq 1 ] || die "Use: ./openturn staff $action" ;;
+    reset-password|reset-two-step|disable|enable) [ $# -eq 2 ] || die "Use: ./openturn staff $action EMAIL" ;;
+    *) die "Use: ./openturn staff list, add, role, reset-password, reset-two-step, disable, enable or sign-out-all" ;;
+  esac
+  compose run --rm --no-deps -T setup python -m backend.accounts --text "$@" 2> >(grep -v '^ *Container ' >&2)
+}
+
+email() {
+  installed
+  local action=${1:-} switch
+  [ "$action" = off ] || mails || die "No mail server is set. Fill in the email section of $SETTINGS, then run: ./openturn start"
+  case $action in
+    test) [ $# -eq 2 ] || die "Use: ./openturn email test ADDRESS"
+          compose run --rm --no-deps -T jobs python -m backend.smtp test "$2" 2> >(grep -v '^ *Container ' >&2) ;;
+    on|off)
+      [ $# -eq 1 ] || die "Use: ./openturn email $action"
+      switch=enable; [ "$action" = on ] || switch=disable
+      compose run --rm --no-deps -T setup python -m backend.notify_admin "$switch" --tenant "$(setting OPENTURN_TENANT_ID)" \
+        --workspace "$(setting OPENTURN_WORKSPACE_ID)" >/dev/null 2>&1 || die "That did not work. Is OpenTurn set up and running? Run: ./openturn doctor"
+      if [ "$action" = on ]; then say "Customers can now ask for email on their ticket page."
+      else say "Email is off. Messages that were waiting will not be sent."; fi ;;
+    *) die "Use: ./openturn email test ADDRESS, ./openturn email on, or ./openturn email off" ;;
+  esac
+}
+
+certificate() {
+  installed
+  [ "$(setting OPENTURN_CERTIFICATE)" = internal ] || die "This install uses a public certificate that browsers already trust."
+  local file=${1:-openturn-root.crt}
+  [ ! -e "$file" ] || die "$file already exists."
+  compose exec -T proxy cat /data/caddy/pki/authorities/local/root.crt >"$file" || { rm -f "$file"; die "OpenTurn is not running. Run: ./openturn start"; }
+  local full shown
+  full=$(cd "$(dirname "$file")" && pwd)/$(basename "$file")
+  shown=$(printf '%q' "$full")
+  say "Saved $full."
+  say "Each device that opens OpenTurn must trust it once. Then close the browser and open it again."
+  case "$(uname -s)/$(uname -r)" in
+    Darwin/*)
+      say "On this Mac:"
+      say "  sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain $shown" ;;
+    Linux/*[Mm]icrosoft*)
+      local windows quote="'"
+      if windows=$(wslpath -w "$full" 2>/dev/null) && [ -n "$windows" ]; then
+        say "On this Windows machine, in PowerShell opened as administrator:"
+      else # Windows cannot open a Linux path, so the owner moves the file first.
+        windows=".\\$(basename "$full")"
+        say "Copy the file to a Windows folder. Then, in PowerShell opened as administrator in that folder:"
+      fi
+      # PowerShell ends a single-quoted text at an apostrophe unless it is doubled.
+      say "  Import-Certificate -FilePath '${windows//$quote/$quote$quote}' -CertStoreLocation Cert:\\LocalMachine\\Root" ;;
+    Linux/*)
+      say "On this machine (Debian or Ubuntu; other systems are in the guide):"
+      say "  sudo cp $shown /usr/local/share/ca-certificates/openturn-root.crt && sudo update-ca-certificates"
+      say "Firefox and Chrome on Linux keep their own list: import the file in the browser's certificate settings." ;;
+  esac
+  say "Other devices, phones and removing it later: docs/self-hosting.md, \"Trusting the certificate without a domain\"."
+  say "Only use it for your own devices: whoever controls this machine could imitate any website to them."
+}
+
+bundled() { ! external || die "Your data is in your own PostgreSQL at $(setting OPENTURN_DB_HOST). Use that server's own backup and restore, and keep a copy of $SETTINGS."; }
+in_db() { compose exec -T db "$@"; }
+sql() { in_db psql -X -q -At -v ON_ERROR_STOP=1 -U "$(owner)" -d "$1" "${@:2}"; } # database, options; reads stdin
+owner() { local name; name=$(setting OPENTURN_DB_OWNER); printf '%s' "${name:-openturn_owner}"; }
+database() { local name; name=$(setting OPENTURN_DB_NAME); printf '%s' "${name:-openturn}"; }
+certificates() { # tar arguments; reads or writes the proxy's certificate store, running or not
+  if [ "$(state proxy)" = running/healthy ]; then compose exec -T proxy tar "$@"
+  else compose run --rm --no-deps -T --entrypoint tar proxy "$@"; fi
+}
+mail_authority() { # the owner's own certificate file for the mail server, or nothing when none is used
+  local path
+  mails || return 0
+  path=$(setting OPENTURN_SMTP_CA_FILE)
+  case $path in \"*\") path=${path#\"} path=${path%\"} ;; \'*\') path=${path#\'} path=${path%\'} ;; esac
+  case $path in ''|/*) ;; \~/*) path=$HOME/${path#\~/} ;; *) path=$HERE/$path ;; esac   # As Docker Compose reads it.
+  printf '%s' "$path"
+}
+return_mail_authority() { # put the saved file beside the settings, unless the owner already has one in place
+  local saved=$WORK/mail-authority.crt path
+  [ -f "$saved" ] || return 0
+  path=$(mail_authority)
+  if [ -f "$path" ]; then
+    cmp -s "$saved" "$path" || say "Note: $path differs from the one in the backup. The one on this machine is kept."
+    return 0
+  fi
+  path=$(cd "$KEPT" && pwd)/mail-authority-$(digest <"$saved" | cut -c 1-12).crt || return 1
+  # The sending job is an ordinary user in its container, so everyone must be able to read this. It is not a secret.
+  cp "$saved" "$path" && chmod 644 "$path" || return 1
+  { grep -v '^OPENTURN_SMTP_CA_FILE=' "$SETTINGS"; printf "OPENTURN_SMTP_CA_FILE='%s'\n" "$path"; } >"$WORK/next" \
+    && chmod 600 "$WORK/next" && mv "$WORK/next" "$SETTINGS" || return 1
+  say "The mail server's certificate file is now $path."
+}
+workspace() { [ -n "$WORK" ] || WORK=$(mktemp -d "$KEPT/.openturn-work.XXXXXX") || die "Nothing can be written in $KEPT."; }
+new_backup() { # reason -> a path that is not in use
+  local base path n=1
+  base=$KEPT/backups/$1-$(date +%Y%m%d-%H%M%S)
+  path=$base.tar
+  while [ -e "$path" ]; do n=$((n+1)); path=$base-$n.tar; done
+  printf '%s' "$path"
+}
+
+save() { # file
+  local file=$1 schema name dir authority started='' names=(settings.env database.dump)
+  umask 077
+  mkdir -p "$(dirname "$file")" || die "The folder for $file cannot be created."
+  [ ! -e "$file" ] || die "$file already exists."
+  ( set -C; : >"$file" ) 2>/dev/null || die "$file cannot be written."   # Keeps the name while the copy is made.
+  RESERVED=$file
+  if [ "$(state db)" != running/healthy ]; then
+    started=yes
+    compose up -d --no-build --wait --wait-timeout 120 db || die "The database did not start. Run: ./openturn doctor"
+  fi
+  schema=$(sql "$(database)" <<<'SELECT version_num FROM openturn.alembic_version' 2>/dev/null) && [ -n "$schema" ] \
+    || die "There is nothing to back up yet, or the database could not be read. Run: ./openturn doctor"
+  workspace; dir=$(mktemp -d "$WORK/save.XXXXXX") || die "Nothing can be written in $KEPT."
+  cp "$SETTINGS" "$dir/settings.env" || die "The settings could not be copied. Is the disk full?"
+  in_db pg_dump -Fc -U "$(owner)" "$(database)" >"$dir/database.dump" || die "The database could not be saved. Is the disk full?"
+  in_db pg_restore --list <"$dir/database.dump" >/dev/null || die "The saved database could not be read back."
+  authority=$(mail_authority)
+  if [ -n "$authority" ]; then
+    # Customer data matters more: a missing file is reported, and the rest is still saved.
+    if [ -f "$authority" ] && cp "$authority" "$dir/mail-authority.crt"; then names+=(mail-authority.crt)
+    else say "Warning: the mail server's certificate file $authority could not be read, so it is not in this backup." >&2; fi
+  fi
+  names+=(certificates.tar)
+  certificates -C /data -cf - . >"$dir/certificates.tar" || die "The certificates could not be saved."
+  [ -z "$started" ] || compose stop db || true
+  {
+    printf 'format 1\nschema %s\nversion %s\n' "$schema" "$(command cat "$KEPT/.installed-version" 2>/dev/null || echo unknown)"
+    for name in "${names[@]}"; do printf 'sha256 %s %s\n' "$name" "$(digest <"$dir/$name")"; done
+  } >"$dir/manifest" || die "The backup could not be written. Is the disk full?"
+  COPYFILE_DISABLE=1 tar -cf "$dir/backup" -C "$dir" manifest "${names[@]}" \
+    || die "The backup could not be written. Is the disk full?"
+  mv "$dir/backup" "$file" || die "The backup could not be moved to $file."
+  RESERVED=''
+  rm -rf "$dir"
+}
+
+backup() {
+  installed; need_docker; bundled; consistent
+  [ $# -le 1 ] || die "Use: ./openturn backup [FILE]"
+  local file=${1:-$(new_backup openturn)}
+  save "$file"
+  say "Saved $file"
+  say "It holds customer data and every secret key. Keep a copy off this machine, somewhere private."
+}
+
+open_backup() { # file -> checked contents in $WORK
+  local file=$1 name names=(settings.env database.dump certificates.tar)
+  [ -f "$file" ] || die "There is no file $file."
+  umask 077; workspace
+  case $(tar -tf "$file" 2>/dev/null) in
+    $'manifest\nsettings.env\ndatabase.dump\ncertificates.tar') ;;
+    $'manifest\nsettings.env\ndatabase.dump\nmail-authority.crt\ncertificates.tar') names+=(mail-authority.crt) ;;
+    *) die "$file is not a complete OpenTurn backup." ;;
+  esac
+  tar -xf "$file" -C "$WORK" || die "$file could not be read. Is the disk full?"
+  grep -qx 'format 1' "$WORK/manifest" || die "This backup is from a newer OpenTurn. Get that version's files first."
+  for name in "${names[@]}"; do
+    { [ -f "$WORK/$name" ] && [ ! -L "$WORK/$name" ]; } || die "$file is not a complete OpenTurn backup."
+    grep -qx "sha256 $name $(digest <"$WORK/$name")" "$WORK/manifest" || die "$file is damaged. Use another copy."
+  done
+  name=$(sed -n 's/^schema //p' "$WORK/manifest")
+  { [[ $name =~ ^[0-9]{4}$ ]] && compgen -G "$HERE/../migrations/versions/${name}_*.py" >/dev/null; } \
+    || die "This backup was made by a newer OpenTurn ($(sed -n 's/^version //p' "$WORK/manifest")). Get that version's files first."
+}
+
+owner_password() { # make the database accept the password in the settings
+  local password; password=$(setting OPENTURN_OWNER_DB_PASSWORD)
+  printf "ALTER ROLE :\"owner\" PASSWORD '%s'" "${password//\'/\'\'}" | sql postgres -v owner="$(owner)"
+}
+
+restore() {
+  local file='' yes='' discard='' had='' saved='' answer name roles prepared
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --yes) yes=yes ;;
+      --discard-current) discard=yes ;;
+      -*) die "Unknown option: $1" ;;
+      *) [ -z "$file" ] || die "Use: ./openturn restore FILE"; file=$1 ;;
+    esac
+    shift
+  done
+  [ -n "$file" ] || die "Use: ./openturn restore FILE"
+  need_docker
+  open_backup "$file"
+  local opened=$WORK
+  if [ -f "$SETTINGS" ]; then
+    had=yes; bundled
+    for name in OPENTURN_DB_OWNER OPENTURN_DB_NAME; do
+      [ "$(setting $name)" = "$(setting $name "$opened/settings.env")" ] || die "$name differs between this install and the backup. Make them the same in $SETTINGS first."
+    done
+  fi
+  if [ -z "$yes" ]; then
+    [ -t 0 ] || die "This replaces everything on this install. Add --yes to confirm."
+    read -r -p "This replaces all data and settings here with $file. Type yes to continue: " answer || true
+    [ "$answer" = yes ] || die "Nothing was changed."
+  fi
+  if [ -z "$had" ]; then
+    cp "$opened/settings.env" "$SETTINGS" && chmod 600 "$SETTINGS" || die "The settings could not be written."
+    complete_settings
+  fi
+  build
+  compose up -d --no-build --wait --wait-timeout 120 db || die "The database did not start. Run: ./openturn logs db"
+  owner_password || die "The database does not accept its owner. Run: ./openturn logs db"
+  prepared=$(sql "$(database)" <<<"SELECT to_regclass('openturn.alembic_version') IS NOT NULL") || die "The database could not be read. Run: ./openturn logs db"
+  if [ "$prepared" = t ] && [ -z "$discard" ]; then
+    saved=$(new_backup before-restore)
+    say "Saving the current data to $saved first."
+    save "$saved"
+  fi
+
+  say "Reading the backup into a separate database."
+  roles=$(sql postgres <<<"SELECT count(*) FROM pg_roles WHERE rolname IN ('openturn_api','openturn_maintenance','openturn_auth_cleanup','openturn_notifier','openturn_identity')") \
+    || die "The database could not be read. Run: ./openturn logs db"
+  # A new database server has none of the permission groups the backup refers to; preparing it creates them.
+  [ "$roles" = 5 ] || compose run --rm --no-deps -T setup >/dev/null 2>&1 || die "The database could not be prepared. Run: ./openturn doctor"
+  { sql postgres <<<'DROP DATABASE IF EXISTS openturn_incoming WITH (FORCE)' && sql postgres <<<'CREATE DATABASE openturn_incoming'; } 2>/dev/null \
+    || die "The database has no room for the backup. Your data here was not changed."
+  in_db pg_restore --exit-on-error --single-transaction -U "$(owner)" -d openturn_incoming <"$opened/database.dump" \
+    || { sql postgres <<<'DROP DATABASE openturn_incoming WITH (FORCE)' || true; die "The backup could not be read into the database. Your data here was not changed."; }
+
+  say "Switching to the restored data."
+  compose --profile setup stop proxy web jobs setup-page 2>/dev/null || die "OpenTurn could not be stopped. Your data here was not changed."
+  sql postgres <<<'DROP DATABASE IF EXISTS openturn_replaced WITH (FORCE)' 2>/dev/null || die "An earlier restore left a database in use. Your data here was not changed. Run: ./openturn start"
+  local undo
+  undo="To finish it, run: ./openturn restore --yes $(printf '%q' "$file")"
+  [ -z "$saved" ] || undo="$undo
+To return to the data you had, run: ./openturn restore --yes --discard-current $(printf '%q' "$saved")"
+  printf '%s\n' "$undo" >"$UNFINISHED" || die "Nothing can be written in $KEPT. Your data here was not changed. Run: ./openturn start"
+  sql postgres -1 -f - -v name="$(database)" <<'SQL' || { rm -f "$UNFINISHED"; die "The restored data could not be switched in. Your data here was not changed. Run: ./openturn start"; }
+SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE datname=:'name' \g /dev/null
+ALTER DATABASE :"name" RENAME TO openturn_replaced;
+ALTER DATABASE openturn_incoming RENAME TO :"name";
+SQL
+  if [ -n "$had" ]; then
+    cp "$opened/settings.env" "$WORK/next" && chmod 600 "$WORK/next" && mv "$WORK/next" "$SETTINGS" || die "The restored settings could not be written. $undo"
+    complete_settings
+  fi
+  return_mail_authority || die "The mail server's certificate file could not be put back. $undo"
+  owner_password || die "The database owner could not be updated. $undo"
+  certificates -C /data -xf - <"$opened/certificates.tar" || die "The certificates could not be restored. $undo"
+  compose run --rm --no-deps -T setup >/dev/null 2>&1 || die "The restored database could not be prepared. $undo"
+  # A backup is a moment in the past: sign-ins ended since must not return, nor old messages go out again.
+  prepared=$(has_business) || die "The restored database could not be read. $undo"
+  if [ "$prepared" = yes ]; then
+    compose run --rm --no-deps -T setup python -m backend.accounts sign-out-all >/dev/null 2>&1 || die "Old sign-ins could not be ended. $undo"
+    compose run --rm --no-deps -T setup python -m backend.notify_admin disable --tenant "$(setting OPENTURN_TENANT_ID)" \
+      --workspace "$(setting OPENTURN_WORKSPACE_ID)" >/dev/null 2>&1 || die "Waiting messages could not be stopped. $undo"
+  fi
+  rm -f "$UNFINISHED"
+  launch || die "The data was restored, but OpenTurn did not start. Run ./openturn doctor. $undo"
+  sql postgres <<<'DROP DATABASE IF EXISTS openturn_replaced WITH (FORCE)' 2>/dev/null || true
+  say "Restored. OpenTurn is running at $(setting OPENTURN_ORIGIN)"
+  say "Everyone must sign in again. Check ./openturn staff list: access removed after the backup is back."
+  ! mails || say "Email to customers is off. When you are ready: ./openturn email on"
+}
+
+upgrade() {
+  installed
+  local saved='' before
+  case "$#/${1:-}" in
+    0/) bundled ;;
+    1/--no-backup) ;;
+    *) die "Use: ./openturn upgrade [--no-backup]" ;;
+  esac
+  need_docker
+  consistent
+  before=$(command cat "$KEPT/.installed-version" 2>/dev/null) || true
+  complete_settings
+  if [ $# -eq 0 ]; then
+    saved=$(new_backup before-upgrade)
+    say "Saving a backup to $saved"
+    save "$saved"
+  fi
+  build || die "The new version could not be built. The old one is unchanged."
+  say "Starting $(version)."
+  if launch; then
+    say "Upgraded. OpenTurn is running at $(setting OPENTURN_ORIGIN)"
+    return
+  fi
+  say "" >&2
+  say "The new version did not start. ./openturn doctor may say why." >&2
+  [ -z "$saved" ] || {
+    if [ -n "$before" ]; then say "To go back, put the files of $before in place (with Git: git checkout $before), then run:" >&2
+    else say "To go back, put the files you had before in place, then run:" >&2; fi
+    say "  ./openturn restore --yes --discard-current $(printf '%q' "$saved")" >&2
+  }
+  exit 1
+}
+
+PROBLEMS=0
+good() { printf 'ok       %s\n' "$1"; }
+bad() { printf 'PROBLEM  %s\n         Fix: %s\n' "$1" "$2"; PROBLEMS=$((PROBLEMS+1)); }
+note() { printf 'note     %s\n' "$1"; }
+state() { # service -> running/healthy, or why not
+  local id; id=$(compose --profile setup ps -aq "$1" 2>/dev/null | head -n 1)
+  [ -n "$id" ] || { printf missing; return; }
+  docker inspect "$id" --format '{{.State.Status}}{{if .State.Health}}/{{.State.Health.Status}}{{end}}{{if eq .State.Status "exited"}}/{{.State.ExitCode}}{{end}}'
+}
+
+doctor() {
+  installed
+  need_docker
+  good "Docker and Docker Compose"
+  local mode name origin host port service found addresses mine
+  [ ! -f "$UNFINISHED" ] || bad "A restore did not finish" "$(command cat "$UNFINISHED")"
+  mode=$(stat -c %a "$SETTINGS" 2>/dev/null || stat -f %Lp "$SETTINGS")
+  case $mode in 600|400) good "Settings file is private" ;; *) bad "Other people on this machine may be able to read the settings file" "chmod 600 $SETTINGS" ;; esac
+  for name in $(sed -n 's/^\(OPENTURN_[A-Z_]*\)=.*/\1/p' "$HERE/settings.example.env"); do
+    [ -n "$(setting "$name")" ] || bad "$name is empty" "fill it in as $HERE/settings.example.env describes, then ./openturn start"
+  done
+  name=$(mail_authority)
+  [ -z "$name" ] || [ -f "$name" ] || bad "The mail server's certificate file $name is missing" "put it there, or correct OPENTURN_SMTP_CA_FILE in $SETTINGS, then ./openturn start"
+  origin=$(setting OPENTURN_ORIGIN) host=$(setting OPENTURN_HOSTNAME) port=$(setting OPENTURN_HTTPS_PORT)
+  [ "$origin" = "https://$host" ] || [ "$origin" = "https://$host:$port" ] || bad "The address, host name and port in the settings do not match" "make OPENTURN_ORIGIN https://HOSTNAME, plus :PORT unless it is 443"
+
+  found=$(state setup)
+  [ "$found" = exited/0 ] && good "Database is prepared" || bad "Preparing the database did not finish ($found)" "./openturn logs setup, then ./openturn start"
+  local services=(db web jobs proxy)
+  if external; then services=(web jobs proxy); note "The database is your own server at $(setting OPENTURN_DB_HOST)"; fi
+  for service in "${services[@]}"; do
+    found=$(state "$service")
+    case $service/$found in
+      */running/healthy) good "$service is running" ;;
+      jobs/running/unhealthy) bad "Cleanup and sending jobs are failing" "./openturn logs jobs" ;;
+      */running/starting) note "$service is still starting; run this again in a minute" ;;
+      proxy/created*|proxy/exited*|proxy/restarting*) bad "The proxy could not start ($found); another program may be using port $port or $(setting OPENTURN_HTTP_PORT)" "stop that program, then ./openturn start" ;;
+      *) bad "$service is not running ($found)" "./openturn start, then ./openturn logs $service" ;;
+    esac
+  done
+
+  if [ "$(setting OPENTURN_CERTIFICATE)" = acme ]; then
+    if command -v getent >/dev/null; then
+      addresses=$(getent ahostsv4 "$host" | cut -d ' ' -f 1 | sort -u | tr '\n' ' ') || true
+      mine=" $(hostname -I 2>/dev/null || true)"
+      if [ -z "${addresses// }" ]; then bad "$host does not point anywhere" "add an A record for $host with this machine's public IPv4 address"
+      else
+        found=no; for name in $addresses; do case $mine in *" $name "*) found=yes ;; esac; done
+        [ $found = yes ] && good "$host points to this machine" || note "$host points to $addresses; check that this is your public address and that ports 80 and 443 are forwarded here"
+      fi
+      [ -z "$(getent ahostsv6 "$host" 2>/dev/null | grep -v '::ffff:' || true)" ] || bad "$host also has an IPv6 address, which OpenTurn does not answer on" "remove the AAAA record"
+    fi
+  fi
+  if command -v curl >/dev/null && [ "$(state proxy)" = running/healthy ]; then
+    # Straight to this machine, so a router that cannot loop back does not look like a fault.
+    local options=(--silent --show-error --output /dev/null --max-time 10 --noproxy '*' --resolve "$host:$port:127.0.0.1") root='' result
+    if [ "$(setting OPENTURN_CERTIFICATE)" = internal ]; then
+      root=$(mktemp); compose exec -T proxy cat /data/caddy/pki/authorities/local/root.crt >"$root" 2>/dev/null || true
+      options+=(--cacert "$root")
+    fi
+    if result=$(curl "${options[@]}" --write-out '%{http_code}' "$origin/ready" 2>&1); then
+      case $result in
+        200) good "The app answers at $origin" ;;
+        *) bad "The app answers, but is not ready (status $result)" "./openturn logs web db" ;;
+      esac
+    else
+      case $result in
+        *certificate*|*SSL*|*TLS*) bad "There is no valid certificate for $host yet" "check the domain points here and ports 80 and 443 are open to the internet, then ./openturn logs proxy" ;;
+        *) bad "The app does not answer at $origin" "./openturn logs proxy web" ;;
+      esac
+    fi
+    [ -z "$root" ] || rm -f "$root"
+  fi
+  if command -v timedatectl >/dev/null; then
+    [ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null)" = yes ] && good "The clock is synchronized" || note "The clock may not be synchronized; authenticator codes fail when it is more than 30 seconds wrong"
+  fi
+  mails || note "No mail server is set, so customers cannot be emailed"
+  [ "$PROBLEMS" -eq 0 ] && say "No problems found." || { say "$PROBLEMS problem(s) found."; return 1; }
+}
+
+command=${1:-help}
+[ $# -eq 0 ] || shift
+case $command in
+  install) install "$@" ;;
+  staff) staff "$@" ;;
+  email) email "$@" ;;
+  certificate) certificate "$@" ;;
+  doctor) doctor ;;
+  status) installed; need_docker; say "$(setting OPENTURN_ORIGIN)"; compose ps ;;
+  logs) installed; compose --profile setup logs --no-color --tail 100 "$@" ;;
+  start) installed; need_docker; consistent; build; up; say "OpenTurn is running at $(setting OPENTURN_ORIGIN)" ;;
+  backup) backup "$@" ;;
+  restore) restore "$@" ;;
+  upgrade) upgrade "$@" ;;
+  stop) installed; compose --profile setup down; say "Stopped. Your data is kept." ;;
+  help|-h|--help) usage ;;
+  *) usage >&2; exit 2 ;;
+esac

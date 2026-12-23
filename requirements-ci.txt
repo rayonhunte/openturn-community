@@ -1,0 +1,5 @@
+# Isolated CI tools and complete application test environment.
+-r requirements-auth.lock.txt
+pip-audit==2.10.1
+PyYAML==6.0.3
+pytest-xdist==3.8.0

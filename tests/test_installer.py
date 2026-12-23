@@ -1,0 +1,569 @@
+"""The installer script and the one-time setup page. No test here starts Docker or a container."""
+import hashlib
+import io
+import os
+import re
+import shlex
+import subprocess
+import tarfile
+from pathlib import Path
+from uuid import UUID
+
+import pytest
+from cryptography.fernet import Fernet
+from fastapi.testclient import TestClient
+
+from backend import accounts
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT/'selfhost/openturn'
+ORIGIN, PROXY = 'https://queue.example.test', '10.231.77.6'
+CODE = 'a'*40
+BUSINESS = {'name': 'Fictional clinic', 'open': 9, 'close': 17,
+            'calendar': {'timeZone': 'America/Toronto', 'weekdays': [0, 5], 'opening': 540, 'closing': 1020},
+            'services': [{'id': 'svc-1', 'name': 'Visit', 'description': '', 'duration': 15, 'enabled': True}],
+            'resources': [{'id': 'bay-1', 'name': 'Desk 1', 'staffed': True}]}
+
+
+@pytest.fixture
+def machine(tmp_path):
+    """A machine whose `docker` only records what it was asked to do."""
+    (tmp_path/'bin').mkdir()
+    log = tmp_path/'docker.log'
+    log.touch()
+    fake = tmp_path/'bin/docker'
+    fake.write_text(f'''#!/usr/bin/env bash
+printf '%s\\n' "$*" >>"{log}"
+case "$*" in
+  "compose version --short") echo "${{FAKE_COMPOSE:-2.30.0}}" ;;
+  *"setup_page exists") echo "${{FAKE_BUSINESS:-no}}" ;;
+  *" ps -aq "*) [ -n "${{FAKE_STOPPED:-}}" ] || echo container ;;
+  "inspect container "*) echo running/healthy ;;
+  *" psql "*) read -r query; case "$query" in *version_num*) echo 0020 ;; *pg_roles*) echo 5 ;; *to_regclass*) echo t ;; esac ;;
+  *"pg_dump"*) echo dump; [ ! -e "${{FAKE_TARGET:-}}" ] || echo "name was reserved" >>"{log}"; exit "${{FAKE_BAD_SAVE:-0}}" ;;
+  *"sign-out-all"*) exit "${{FAKE_INTERRUPTED:-0}}" ;;
+  *"pg_restore --exit-on-error"*) exit "${{FAKE_BAD_DUMP:-0}}" ;;
+  *"tar -C /data -cf"*) echo certificates ;;
+  *"up -d"*) [ -z "${{FAKE_DOWN:-}}" ] ;;
+esac
+''')
+    fake.chmod(0o755)
+    settings = tmp_path/'settings.env'
+
+    def run(*command, **env):
+        result = subprocess.run([str(SCRIPT), *command], capture_output=True, text=True, timeout=30,
+                                stdin=subprocess.DEVNULL,
+                                env={'PATH': f'{tmp_path}/bin:{os.environ["PATH"]}', 'OPENTURN_SKIP_BUILD': '1',
+                                     'OPENTURN_SETTINGS_FILE': str(settings), **env})
+        values = dict(line.split('=', 1) for line in settings.read_text().splitlines()
+                      if line and not line.startswith('#')) if settings.exists() else {}
+        return result, values, log.read_text()
+    return run
+
+
+def test_the_command_can_be_run_from_a_fresh_checkout():
+    """Some machines do not track the executable bit, so ask Git what a clone will get."""
+    recorded = subprocess.run(['git', 'ls-files', '-s', 'selfhost/openturn'], cwd=ROOT, capture_output=True, text=True)
+    assert recorded.stdout.startswith('100755 ')
+
+
+def test_install_writes_complete_private_unique_settings(machine, tmp_path):
+    result, values, calls = machine('install', '--domain', 'Queue.Example.com')
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path/'settings.env').stat().st_mode & 0o777 == 0o600
+    assert values['OPENTURN_ORIGIN'] == 'https://queue.example.com' and values['OPENTURN_HOSTNAME'] == 'queue.example.com'
+    assert values['OPENTURN_CERTIFICATE'] == 'acme' and values['OPENTURN_BIND_ADDRESS'] == '0.0.0.0'
+    assert all(values.values())
+    generated = [value for key, value in values.items() if key.endswith(('_PASSWORD', '_KEYS', '_KEY', '_ID'))]
+    assert len(generated) == len(set(generated)) == 11
+    for key, value in values.items():
+        if key.endswith('_ID'):
+            assert str(UUID(value)) == value and UUID(value).version == 4
+        elif key.endswith(('_KEYS', '_KEY')):
+            Fernet(value.encode())
+        elif key.endswith('_PASSWORD'):
+            assert re.fullmatch('[a-f0-9]{48}', value)
+    code = re.search(r'https://queue\.example\.com/setup#code=([a-f0-9]{40})\n', result.stdout).group(1)
+    assert code not in calls and not any(value in result.stdout+result.stderr+calls for value in generated)
+    assert [path.name for path in tmp_path.iterdir() if path.name.startswith('settings')] == ['settings.env']
+
+
+def test_running_install_again_keeps_the_settings(machine):
+    _, first, _ = machine('install', '--local')
+    assert first['OPENTURN_ORIGIN'] == 'https://localhost' and first['OPENTURN_BIND_ADDRESS'] == '127.0.0.1'
+    again, second, _ = machine('install')
+    assert again.returncode == 0 and second == first and '/setup#code=' in again.stdout
+    refused, third, _ = machine('install', '--domain', 'other.example.com')
+    assert refused.returncode == 1 and 'already configured' in refused.stderr and third == first
+    done, _, _ = machine('install', FAKE_BUSINESS='yes')
+    assert 'OpenTurn is running at https://localhost' in done.stdout and 'setup#code' not in done.stdout
+
+
+def test_an_outside_database_is_used_once_configured(machine, tmp_path):
+    result, _, calls = machine('install', '--local', '--settings-only')
+    assert result.returncode == 0 and 'up -d' not in calls and 'setup#code' not in result.stdout
+    with (tmp_path/'settings.env').open('a') as settings:
+        settings.write('OPENTURN_DB_HOST=postgres.example.com\n')
+    assert machine('install')[0].returncode == 0
+    started = [line for line in (tmp_path/'docker.log').read_text().splitlines() if 'up -d' in line]
+    assert len(started) == 2 and all('external-database.yaml' in line for line in started)
+
+
+def test_local_network_address_and_ports(machine):
+    _, values, _ = machine('install', '--local', '192.168.1.20', '--https-port', '8443', '--http-port', '8080')
+    assert values['OPENTURN_ORIGIN'] == 'https://192.168.1.20:8443' and values['OPENTURN_HOSTNAME'] == '192.168.1.20'
+    assert values['OPENTURN_CERTIFICATE'] == 'internal' and values['OPENTURN_BIND_ADDRESS'] == '0.0.0.0'
+    assert (values['OPENTURN_HTTPS_PORT'], values['OPENTURN_HTTP_PORT']) == ('8443', '8080')
+
+
+@pytest.mark.parametrize('address,bind', [('localhost', '127.0.0.1'), ('127.0.0.1', '127.0.0.1'),
+                                          ('192.168.1.20', '0.0.0.0'), ('queue.lan', '0.0.0.0')])
+def test_only_this_machine_can_reach_a_loopback_install(machine, address, bind):
+    assert machine('install', '--local', address)[1]['OPENTURN_BIND_ADDRESS'] == bind
+
+
+def test_doctor_explains_each_problem(machine, tmp_path):
+    machine('install', '--local')
+    settings = tmp_path/'settings.env'
+    settings.write_text(re.sub('(?m)^OPENTURN_SESSION_KEYS=.*', 'OPENTURN_SESSION_KEYS=', settings.read_text())
+                        .replace('=https://localhost', '=https://other.example.com'))
+    settings.chmod(0o644)
+    result, _, _ = machine('doctor', FAKE_STOPPED='1')
+    assert result.returncode == 1
+    for problem in ('Other people on this machine', 'OPENTURN_SESSION_KEYS is empty', 'in the settings do not match',
+                    'Preparing the database did not finish', 'db is not running', 'web is not running'):
+        assert problem in result.stdout, problem
+    assert result.stdout.count('PROBLEM') == result.stdout.count('Fix: ') >= 6
+
+
+@pytest.mark.parametrize('arguments', [
+    (), ('--domain',), ('--domain', 'localhost'), ('--domain', 'https://queue.example.com'), ('--domain', '203.0.113.4'),
+    ('--domain', 'queue.example.com\nOPENTURN_X=1'), ('--domain', '$(id).example.com'), ('--domain', '-a.example.com'),
+    ('--domain', 'queue.example.com', '--https-port', '8443'), ('--local', 'a b'), ('--local', 'x/y'),
+    ('--local', '--https-port', '0'), ('--local', '--https-port', '65536'), ('--local', '--https-port', '80'),
+    ('--local', '--https-port', '443x'), ('--unknown',),
+])
+def test_unusable_addresses_change_nothing(machine, arguments):
+    result, values, calls = machine('install', *arguments)
+    assert result.returncode == 1 and result.stderr.startswith('Error: ') and not values
+    assert 'up -d' not in calls
+
+
+def test_old_or_missing_docker_is_explained(machine, tmp_path):
+    for version, accepted in (('2.29.9', False), ('1.99', False), ('2.30.0', True), ('v5.3.1', True), ('junk', False)):
+        result, values, _ = machine('install', '--local', FAKE_COMPOSE=version)
+        assert (result.returncode == 0) is accepted, version
+        if not accepted:
+            assert 'Docker Compose' in result.stderr and not values
+            continue
+        (tmp_path/'settings.env').unlink()
+    result, _, _ = machine('install', '--local', FAKE_DOWN='1')
+    assert result.returncode == 1 and './openturn doctor' in result.stderr
+
+
+def test_staff_commands_pass_exact_arguments(machine):
+    result, _, _ = machine('staff', 'list')
+    assert result.returncode == 1 and './openturn install' in result.stderr
+    machine('install', '--local')
+    for given, passed in [(('add', 'a@example.test', 'admin'), 'add a@example.test --role admin'),
+                          (('role', 'a@example.test', 'staff'), 'role a@example.test --role staff'),
+                          (('disable', 'a@example.test'), 'disable a@example.test'), (('list',), 'list')]:
+        result, _, calls = machine('staff', *given)
+        assert result.returncode == 0
+        assert calls.splitlines()[-1].endswith('setup python -m backend.accounts --text '+passed)
+    for given in ((), ('add', 'a@example.test'), ('list', 'x'), ('disable',), ('delete', 'a@example.test')):
+        result, _, calls = machine('staff', *given)
+        assert result.returncode == 1 and 'Use: ./openturn staff' in result.stderr
+
+
+def test_email_commands_need_a_mail_server(machine, tmp_path):
+    machine('install', '--local')
+    for command in (('test', 'a@example.test'), ('on',)):
+        result, _, calls = machine('email', *command)
+        assert result.returncode == 1 and 'No mail server is set' in result.stderr and 'email.yaml' not in calls
+    with (tmp_path/'settings.env').open('a') as settings:
+        settings.write('OPENTURN_SMTP_HOST=mail.example.com\n')
+    _, values, calls = machine('email', 'test', 'a@example.test')
+    assert 'email.yaml' in calls and calls.splitlines()[-1].endswith('jobs python -m backend.smtp test a@example.test')
+    for action, switch in (('on', 'enable'), ('off', 'disable')):
+        result, _, calls = machine('email', action)
+        assert result.returncode == 0 and calls.splitlines()[-1].endswith(
+            f"notify_admin {switch} --tenant {values['OPENTURN_TENANT_ID']} --workspace {values['OPENTURN_WORKSPACE_ID']}")
+    assert machine('email')[0].returncode == machine('email', 'test')[0].returncode == 1
+
+
+def contents(path):
+    with tarfile.open(path) as archive:
+        return {name: archive.extractfile(name).read() for name in archive.getnames()}
+
+
+def rewrite(path, files):
+    with tarfile.open(path, 'w') as archive:
+        for name, data in files.items():
+            item = tarfile.TarInfo(name)
+            item.size = len(data)
+            archive.addfile(item, io.BytesIO(data))
+
+
+def test_backup_is_private_complete_and_never_overwrites(machine, tmp_path):
+    assert machine('backup')[0].returncode == 1  # Nothing is installed.
+    machine('install', '--local')
+    result, _, _ = machine('backup', str(tmp_path/'mine.tar'))
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path/'mine.tar').stat().st_mode & 0o777 == 0o600
+    saved = contents(tmp_path/'mine.tar')
+    assert list(saved) == ['manifest', 'settings.env', 'database.dump', 'certificates.tar']
+    assert saved['settings.env'] == (tmp_path/'settings.env').read_bytes() and b'schema 0020\n' in saved['manifest']
+    again, _, _ = machine('backup', str(tmp_path/'mine.tar'))
+    assert again.returncode == 1 and 'already exists' in again.stderr
+    assert machine('backup')[0].returncode == 0 and len(list((tmp_path/'backups').iterdir())) == 1
+    assert not list(tmp_path.glob('.openturn-work*'))  # No copy of the secrets is left behind.
+
+
+def test_a_backup_keeps_its_name_while_it_is_being_made(machine, tmp_path):
+    """A dump can take minutes: nothing else may take the name meanwhile, and a failure leaves no empty file."""
+    machine('install', '--local')
+    target = tmp_path/'mine.tar'
+    failed, _, calls = machine('backup', str(target), FAKE_TARGET=str(target), FAKE_BAD_SAVE='1')
+    assert failed.returncode == 1 and 'name was reserved' in calls and not target.exists()
+    assert machine('backup', str(target))[0].returncode == 0
+
+
+def test_an_unfinished_restore_is_not_started_by_accident(machine, tmp_path):
+    """Restored data with other settings cannot read its own authenticators."""
+    machine('install', '--local')
+    folder = tmp_path/'my files'
+    folder.mkdir()
+    kept = folder/'kept.tar'
+    machine('backup', str(kept))
+    stopped, _, _ = machine('restore', '--yes', str(kept), FAKE_BUSINESS='yes', FAKE_INTERRUPTED='1')
+    assert stopped.returncode == 1
+    for command in ('start', 'install', 'backup', 'upgrade'):
+        result, _, _ = machine(command)
+        assert result.returncode == 1 and 'did not finish' in result.stderr, command
+    assert 'PROBLEM  A restore did not finish' in machine('doctor')[0].stdout
+    again = re.search(r'\./openturn (restore .*kept\.tar)', result.stderr).group(1)
+    assert machine(*shlex.split(again), FAKE_BUSINESS='yes')[0].returncode == 0
+    assert machine('start')[0].returncode == 0
+
+
+def test_restore_refuses_a_wrong_file_before_touching_anything(machine, tmp_path):
+    machine('install', '--local')
+    good = tmp_path/'good.tar'
+    machine('backup', str(good))
+    files = contents(good)
+    damaged = {**files, 'database.dump': b'damped\n'}
+    newer = {**files, 'manifest': files['manifest'].replace(b'schema 0020', b'schema 9999')}
+    (tmp_path/'text.tar').write_text('not a backup')
+    rewrite(tmp_path/'damaged.tar', damaged)
+    rewrite(tmp_path/'newer.tar', newer)
+    rewrite(tmp_path/'partial.tar', {'manifest': files['manifest']})
+    rewrite(tmp_path/'extra.tar', {**files, '../outside': b'x'})
+    before = (tmp_path/'docker.log').read_text().count('\n')
+    for name, reason in (('text', 'not a complete'), ('damaged', 'is damaged'), ('newer', 'newer OpenTurn'),
+                         ('partial', 'not a complete'), ('extra', 'not a complete'), ('absent', 'no file')):
+        result, _, _ = machine('restore', '--yes', str(tmp_path/f'{name}.tar'))
+        assert result.returncode == 1 and reason in result.stderr, (name, result.stderr)
+    unconfirmed, _, _ = machine('restore', str(good))
+    assert unconfirmed.returncode == 1 and '--yes' in unconfirmed.stderr
+    calls = (tmp_path/'docker.log').read_text().splitlines()[before:]
+    assert not [call for call in calls if 'compose -f' in call]
+    assert not list(tmp_path.glob('.openturn-work*'))
+
+
+def test_restore_changes_settings_only_after_the_data_was_read(machine, tmp_path):
+    _, first, _ = machine('install', '--local')
+    machine('backup', str(tmp_path/'good.tar'))
+    settings = tmp_path/'settings.env'
+    settings.write_text(settings.read_text().replace(first['OPENTURN_SESSION_KEYS'], 'changed-since'))
+    failed, values, calls = machine('restore', '--yes', str(tmp_path/'good.tar'), FAKE_BAD_DUMP='1')
+    assert failed.returncode == 1 and 'was not changed' in failed.stderr
+    assert values['OPENTURN_SESSION_KEYS'] == 'changed-since' and ' stop proxy' not in calls
+    done, values, calls = machine('restore', '--yes', str(tmp_path/'good.tar'), FAKE_BUSINESS='yes')
+    assert done.returncode == 0, done.stderr
+    assert values == first and settings.stat().st_mode & 0o777 == 0o600
+    order = [calls.rindex(step) for step in ('pg_dump', 'pg_restore --exit-on-error', 'stop proxy', 'sign-out-all',
+                                             'notify_admin disable', 'up -d --no-build --wait --wait-timeout 240')]
+    assert order == sorted(order)  # Nobody can sign in and nothing is sent before old sign-ins and messages are gone.
+
+
+def private_mail(tmp_path, path, quote=''):
+    """Use a mail server whose certificate comes from the owner's own authority."""
+    with (tmp_path/'settings.env').open('a') as settings:
+        settings.write(f'OPENTURN_SMTP_HOST=mail.example.test\nOPENTURN_SMTP_CA_FILE={quote}{path}{quote}\n')
+
+
+@pytest.mark.parametrize('quote', ['', '"', "'"])
+def test_a_replacement_machine_gets_the_mail_certificate_back(machine, tmp_path, quote):
+    """Without that file the sending job cannot start, so a restore on a new machine would stop there."""
+    machine('install', '--local')
+    original = tmp_path/'old machine/authority.crt'
+    original.parent.mkdir()
+    original.write_text('the authority\n')
+    private_mail(tmp_path, original, quote)
+    backup = tmp_path/'kept.tar'
+    assert machine('backup', str(backup))[0].returncode == 0
+    assert contents(backup)['mail-authority.crt'] == b'the authority\n'
+
+    damaged = tmp_path/'damaged.tar'
+    rewrite(damaged, {**contents(backup), 'mail-authority.crt': b'another authority\n'})
+    refused, _, _ = machine('restore', '--yes', str(damaged))
+    assert refused.returncode == 1 and 'is damaged' in refused.stderr
+
+    (tmp_path/'settings.env').unlink()
+    original.unlink()
+    done, values, _ = machine('restore', '--yes', str(backup))
+    assert done.returncode == 0, done.stderr
+    restored = Path(values['OPENTURN_SMTP_CA_FILE'].strip("'"))
+    assert restored.parent == tmp_path and restored.read_text() == 'the authority\n'
+    assert restored.stat().st_mode & 0o777 == 0o644  # The sending job is an ordinary user in its container.
+    assert (tmp_path/'settings.env').read_text().count('\nOPENTURN_SMTP_CA_FILE=') == 1
+    assert (tmp_path/'settings.env').stat().st_mode & 0o777 == 0o600
+
+    # What was put back is itself backed up, and restoring twice changes nothing more.
+    assert machine('backup', str(tmp_path/'second.tar'))[0].returncode == 0
+    assert contents(tmp_path/'second.tar')['mail-authority.crt'] == b'the authority\n'
+    again, after, _ = machine('restore', '--yes', str(tmp_path/'second.tar'))
+    assert again.returncode == 0 and after == values and len(list(tmp_path.glob('mail-authority-*'))) == 1
+
+
+def test_restore_keeps_a_mail_certificate_that_is_already_there(machine, tmp_path):
+    machine('install', '--local')
+    authority = tmp_path/'authority.crt'
+    authority.write_text('the authority\n')
+    private_mail(tmp_path, authority)
+    machine('backup', str(tmp_path/'kept.tar'))
+    authority.write_text('the renewed authority\n')
+    done, values, _ = machine('restore', '--yes', str(tmp_path/'kept.tar'))
+    assert done.returncode == 0 and 'differs from the one in the backup' in done.stdout
+    assert values['OPENTURN_SMTP_CA_FILE'] == str(authority) and authority.read_text() == 'the renewed authority\n'
+    assert not list(tmp_path.glob('mail-authority-*'))
+
+
+def test_a_missing_mail_certificate_is_reported_without_losing_the_backup(machine, tmp_path):
+    machine('install', '--local')
+    private_mail(tmp_path, tmp_path/'absent.crt')
+    result, _, _ = machine('backup', str(tmp_path/'kept.tar'))
+    assert result.returncode == 0 and 'absent.crt' in result.stderr and 'not in this backup' in result.stderr
+    assert 'mail-authority.crt' not in contents(tmp_path/'kept.tar')
+    assert machine('restore', '--yes', str(tmp_path/'kept.tar'))[0].returncode == 0
+    assert "PROBLEM  The mail server's certificate file" in machine('doctor')[0].stdout
+    (tmp_path/'absent.crt').write_text('found again\n')
+    assert "The mail server's certificate file" not in machine('doctor')[0].stdout
+
+
+def test_upgrade_backs_up_adds_new_settings_and_says_how_to_go_back(machine, tmp_path):
+    _, first, _ = machine('install', '--local')
+    settings = tmp_path/'settings.env'
+    settings.write_text(re.sub('(?m)^OPENTURN_STOP_KEY=.*\n', '', settings.read_text()).rstrip('\n'))
+    (tmp_path/'.installed-version').write_text('v1.2.3\n')
+    result, values, calls = machine('upgrade')
+    assert result.returncode == 0, result.stderr
+    Fernet(values.pop('OPENTURN_STOP_KEY').encode())
+    first.pop('OPENTURN_STOP_KEY')
+    assert values == first and calls.rindex('pg_dump') < calls.rindex('up -d')
+    (tmp_path/'.installed-version').write_text('v1.2.3\n')
+    failed, _, _ = machine('upgrade', FAKE_DOWN='1')
+    assert failed.returncode == 1 and 'git checkout v1.2.3' in failed.stderr
+    command = re.search(r'\./openturn (restore --yes --discard-current (\S+))', failed.stderr)
+    assert Path(command.group(2)).exists() and machine(*command.group(1).split())[0].returncode == 0
+
+
+def test_a_failed_upgrade_does_not_invent_a_version(machine, tmp_path):
+    machine('install', '--local')
+    (tmp_path/'.installed-version').unlink()
+    failed, _, _ = machine('upgrade', FAKE_DOWN='1')
+    assert failed.returncode == 1 and 'git checkout' not in failed.stderr and 'restore --yes' in failed.stderr
+    assert b'version unknown' in contents(next((tmp_path/'backups').iterdir()))['manifest']
+
+
+def test_an_outside_database_is_backed_up_by_its_owner(machine, tmp_path):
+    machine('install', '--local')
+    with (tmp_path/'settings.env').open('a') as settings:
+        settings.write('OPENTURN_DB_HOST=postgres.example.com\n')
+    for command in (['backup'], ['upgrade']):
+        result, _, calls = machine(*command)
+        assert result.returncode == 1 and 'own PostgreSQL' in result.stderr and 'pg_dump' not in calls
+    assert machine('upgrade', '--no-backup')[0].returncode == 0
+
+
+@pytest.mark.parametrize('system,kernel,expected,absent', [
+    ('Darwin', '25.1.0', 'sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain',
+     'Import-Certificate'),
+    ('Linux', '6.8.0-45-generic', 'sudo update-ca-certificates', 'Import-Certificate'),
+    ('Linux', '6.6.87.2-microsoft-standard-WSL2', 'Import-Certificate -FilePath', 'security add-trusted-cert'),
+])
+def test_certificate_says_how_to_trust_it_on_this_system(machine, tmp_path, system, kernel, expected, absent):
+    """Saving the file is half the job: the owner is told the command for the machine they are on."""
+    (tmp_path/'bin/uname').write_text(f'#!/bin/sh\ncase "$1" in -r) echo "{kernel}" ;; *) echo "{system}" ;; esac\n')
+    (tmp_path/'bin/uname').chmod(0o755)
+    (tmp_path/'bin/wslpath').write_text('#!/bin/sh\necho "C:\\\\kept\\\\root.crt"\n')
+    (tmp_path/'bin/wslpath').chmod(0o755)
+    machine('install', '--local')
+    saved = tmp_path/'kept root.crt'
+    result = machine('certificate', str(saved))[0]
+    assert result.returncode == 0, result.stderr
+    assert saved.exists() and f'Saved {saved}' in result.stdout
+    assert expected in result.stdout and absent not in result.stdout
+    # The path is escaped, so a folder with a space in its name still works when pasted.
+    if 'microsoft' not in kernel:
+        command = next(line for line in result.stdout.splitlines() if expected.split()[1] in line)
+        assert str(saved) in shlex.split(command)
+    assert 'docs/self-hosting.md' in result.stdout and 'whoever controls this machine' in result.stdout
+
+
+def wsl(tmp_path, wslpath):
+    (tmp_path/'bin/uname').write_text('#!/bin/sh\ncase "$1" in -r) echo 6.6.87.2-microsoft-standard-WSL2 ;; *) echo Linux ;; esac\n')
+    (tmp_path/'bin/uname').chmod(0o755)
+    (tmp_path/'bin/wslpath').write_text(wslpath)
+    (tmp_path/'bin/wslpath').chmod(0o755)
+
+
+def test_certificate_on_windows_keeps_an_apostrophe_inside_the_quotes(machine, tmp_path):
+    """PowerShell ends a single-quoted text at an apostrophe unless it is doubled."""
+    wsl(tmp_path, """#!/bin/sh\nprintf '%s\\n' "C:\\\\Users\\\\O'Brien\\\\root.crt"\n""")
+    machine('install', '--local')
+    result = machine('certificate', str(tmp_path/'root.crt'))[0]
+    assert result.returncode == 0, result.stderr
+    assert "Import-Certificate -FilePath 'C:\\Users\\O''Brien\\root.crt' -CertStoreLocation Cert:\\LocalMachine\\Root" in result.stdout
+
+
+def test_certificate_on_windows_without_a_windows_path_says_to_copy_the_file(machine, tmp_path):
+    """A Linux path under Import-Certificate would fail on Windows with no hint why."""
+    wsl(tmp_path, '#!/bin/sh\nexit 1\n')
+    machine('install', '--local')
+    saved = tmp_path/'root.crt'
+    result = machine('certificate', str(saved))[0]
+    assert result.returncode == 0 and saved.exists()
+    assert f"-FilePath '{saved}'" not in result.stdout
+    assert 'Copy the file to a Windows folder' in result.stdout and "Import-Certificate -FilePath '.\\root.crt'" in result.stdout
+    # The command names the file the owner chose, apostrophe included, not a fixed name.
+    named = machine('certificate', str(tmp_path/"shop's key.crt"))[0]
+    assert named.returncode == 0 and "Import-Certificate -FilePath '.\\shop''s key.crt'" in named.stdout
+
+
+def test_certificate_on_an_unknown_system_points_to_the_guide(machine, tmp_path):
+    (tmp_path/'bin/uname').write_text('#!/bin/sh\necho FreeBSD\n')
+    (tmp_path/'bin/uname').chmod(0o755)
+    machine('install', '--local')
+    result = machine('certificate', str(tmp_path/'root.crt'))[0]
+    assert result.returncode == 0 and 'docs/self-hosting.md' in result.stdout
+    assert 'security add-trusted-cert' not in result.stdout and 'update-ca-certificates' not in result.stdout
+
+
+def test_account_results_read_as_sentences():
+    assert accounts.readable({'email': 'a@example.test', 'role': 'staff'}) == 'Done: a@example.test is now staff.'
+    assert accounts.readable({'email': 'a@example.test'}) == 'Done: a@example.test.'
+    assert accounts.readable({'sessionsEnded': 2}) == 'Signed out 2 session(s).'
+    assert accounts.readable({'accounts': []}) == 'No accounts yet.'
+    shown = accounts.readable({'email': 'a@example.test', 'role': 'admin', 'link': 'https://x/#password=t',
+                               'expiresAt': '2026-12-18T00:00:00+00:00'})
+    assert shown.endswith('\n\nhttps://x/#password=t') and 'once' in shown
+    row = {'email': 'a@example.test', 'role': 'admin', 'enabled': False, 'passwordSet': False, 'twoStep': True}
+    assert accounts.readable({'accounts': [row]}) == 'a@example.test  admin  disabled, no password yet, authenticator on'
+
+
+@pytest.fixture
+def setup(postgres_url, monkeypatch):
+    pytest.importorskip('psycopg')
+    from sqlalchemy import text
+
+    from backend import setup_page
+    from backend.domain import uid
+    from backend.postgres import PostgresStore
+    monkeypatch.setenv('OPENTURN_RUNTIME', 'self-hosted')
+    monkeypatch.setenv('OPENTURN_TRUSTED_PROXY', PROXY)
+    store, done = PostgresStore(postgres_url, uid(), uid()), []
+
+    def exists(_store):  # The real check is install-wide; other tests share this database.
+        with store.engine.connect() as c:
+            return c.execute(text('SELECT EXISTS (SELECT FROM openturn.workspaces WHERE tenant_id=:tenant_id)'),
+                             store.scope).scalar_one()
+    monkeypatch.setattr(setup_page, 'has_business', exists)
+    app = setup_page.create_setup_app(store, ORIGIN, hashlib.sha256(CODE.encode()).hexdigest(), lambda: done.append(1))
+    email = uid()+'@example.test'
+
+    def submit(source=PROXY, origin=ORIGIN, **changes):
+        with TestClient(app, base_url='http://queue.example.test', client=(source, 1)) as client:
+            return client.post('/setup', headers={'origin': origin, 'x-openturn-client': '192.0.2.1'},
+                               json={'code': CODE, 'email': email, 'business': BUSINESS, **changes})
+    yield submit, store, done, exists, email
+    with store.engine.begin() as c:
+        mine = "SELECT account_id FROM openturn_identity.accounts WHERE email=:email"
+        c.execute(text('DELETE FROM openturn_auth.memberships WHERE actor_id IN '
+                       f'(SELECT actor_id FROM openturn_auth.actors WHERE subject IN ({mine}))'), {'email': email})
+        c.execute(text(f'DELETE FROM openturn_auth.actors WHERE subject IN ({mine})'), {'email': email})
+        c.execute(text('DELETE FROM openturn_identity.accounts WHERE email=:email'), {'email': email})
+    store.close()
+
+
+def test_setup_page_creates_the_business_and_administrator_once(setup):
+    submit, store, done, exists, email = setup
+    r = submit()
+    assert r.status_code == 200, r.text
+    assert re.fullmatch(r'/#password=[A-Za-z0-9_-]{43}', r.json()['next'])
+    assert done and exists(store)
+    state = store.get()
+    assert [s['name'] for s in state['services']] == ['Visit'] and state['calendar']['timeZone'] == 'America/Toronto'
+    assert [(a['email'], a['role'], a['passwordSet']) for a in accounts.members(store)] == [(email, 'admin', False)]
+    assert submit().status_code == 409
+
+
+def test_setup_page_tells_a_taken_address_by_its_kind_and_shows_only_page_wording(setup, monkeypatch):
+    from backend.domain import Exists
+    from backend.text import say
+    submit, store, _done, _exists, _ = setup
+
+    def fails(error):
+        def initialize(*_args, **_kwargs):
+            raise error
+        monkeypatch.setattr(store, 'initialize', initialize)
+        return submit()
+    taken, other = fails(accounts.Taken('Esse endereço tem conta.')), fails(ValueError('It is already wrong.'))
+    assert (taken.status_code, taken.json()) == (409, {'error': 'Esse endereço tem conta.'})
+    assert (other.status_code, other.json()) == (422, {'error': say('setup.invalid')})
+    address = fails(accounts.Refused('Endereço inválido.'))
+    assert (address.status_code, address.json()) == (422, {'error': 'Endereço inválido.'})
+    # The store's own message is written for whoever runs the install; the page gets the catalogue's.
+    populated = fails(Exists('Workspace already exists or is populated; initialization/import will not overwrite it.'))
+    assert (populated.status_code, populated.json()) == (409, {'error': say('setup.exists')})
+
+
+def test_setup_page_starts_in_the_install_language(monkeypatch):
+    from backend import setup_page
+    from backend import text as wording
+    monkeypatch.setenv('OPENTURN_RUNTIME', 'self-hosted')
+    monkeypatch.setenv('OPENTURN_TRUSTED_PROXY', PROXY)
+    monkeypatch.setattr(wording, '_active', {'code': 'en', 'table': {}, 'pages': {}})
+    app = setup_page.create_setup_app(None, ORIGIN, 'x', lambda: None)
+    with TestClient(app, base_url='http://queue.example.test', client=(PROXY, 1)) as client:
+        def get(path):
+            return client.get(path, headers={'x-openturn-client': '192.0.2.1'})
+        assert '<html lang="en">' in get('/setup').text
+        wording.set_language('es', {'setup.invalid': 'Revise los datos.'})
+        assert '<html lang="es">' in get('/setup').text
+        refused = client.post('/setup', headers={'origin': ORIGIN, 'x-openturn-client': '192.0.2.1'}, json={})
+        assert (refused.status_code, refused.json()) == (422, {'error': 'Revise los datos.'})
+
+
+def test_setup_page_refuses_wrong_codes_callers_and_details(setup):
+    submit, store, done, exists, _ = setup
+    assert submit(code='b'*40).status_code == 403
+    assert submit(origin='https://attacker.test').status_code == 403
+    assert submit(source='10.231.77.2').status_code == 403
+    for changes in ({'business': {**BUSINESS, 'close': 9}}, {'business': {**BUSINESS, 'services': []}},
+                    {'email': 'not an address'}, {'extra': 1}):
+        r = submit(**changes)
+        assert r.status_code == 422 and CODE not in r.text
+    # An address that cannot be an account must not leave a business nobody can sign in to.
+    assert not exists(store) and not done
+
+
+def test_setup_page_process_needs_its_own_settings(monkeypatch, capsys):
+    from backend import setup_page
+    for name in list(os.environ):
+        if name.startswith('OPENTURN_') and not name.startswith('OPENTURN_TEST_'):
+            monkeypatch.delenv(name)
+    assert setup_page.main() == 1 and 'self-hosted' in capsys.readouterr().err
+    monkeypatch.setenv('OPENTURN_RUNTIME', 'self-hosted')
+    assert setup_page.main() == 1 and './openturn install' in capsys.readouterr().err

@@ -1,0 +1,15 @@
+# Use your own PostgreSQL 17 instead of the bundled one. ./openturn adds this file by itself when settings.env has
+# OPENTURN_DB_HOST. See "Using your own PostgreSQL" in docs/self-hosting.md.
+x-certificate: &certificate
+  environment: {OPENTURN_DB_CA: /run/openturn-db-ca.crt}
+  volumes: ["${OPENTURN_DB_CA_FILE:?set it in settings.env}:/run/openturn-db-ca.crt:ro"]
+
+services:
+  db: {profiles: [bundled-database]}
+  web: *certificate
+  jobs: *certificate
+  setup: *certificate
+  setup-page: *certificate
+
+networks:
+  data: {internal: false}

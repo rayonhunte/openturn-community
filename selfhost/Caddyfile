@@ -1,0 +1,55 @@
+# HTTPS front door. Everything comes from settings.env; there is nothing to edit here.
+{
+	admin off
+	skip_install_trust
+	http_port {$OPENTURN_HTTP_PORT}
+	https_port {$OPENTURN_HTTPS_PORT}
+	# A browser that opens an IP address names no host, so say which certificate it gets.
+	default_sni {$OPENTURN_HOSTNAME}
+	servers {
+		protocols h1 h2
+		timeouts {
+			read_header 10s
+			read_body 10s
+		}
+	}
+}
+
+# Caddy's own redirect drops a port other than 443.
+http://{$OPENTURN_HOSTNAME} {
+	redir {$OPENTURN_ORIGIN}{uri} 308
+}
+
+{$OPENTURN_ORIGIN} {
+	tls {
+		issuer {$OPENTURN_CERTIFICATE}
+	}
+	# Present only while the installer has the setup page running; see backend/setup_page.py.
+	@setup path /setup
+	handle @setup {
+		reverse_proxy setup-page:8080 {
+			header_up X-OpenTurn-Client {remote_host}
+			request_buffers 20KiB
+			transport http {
+				dial_timeout 3s
+			}
+		}
+	}
+	handle_errors {
+		@closed path /setup
+		respond @closed "Setup is not running. If this install is new, run ./openturn install on its machine." 404
+	}
+	reverse_proxy web:8080 {
+		# The only statement of who the visitor is. It replaces anything the visitor sent under this name.
+		header_up X-OpenTurn-Client {remote_host}
+		# Hold a whole request here, so a slow phone cannot occupy one of the app's few connections.
+		request_buffers 20KiB
+		transport http {
+			# Below the app's own limit of 16: a burst waits its turn instead of being refused.
+			max_conns_per_host 12
+			keepalive 3s
+			dial_timeout 3s
+			response_header_timeout 35s
+		}
+	}
+}
