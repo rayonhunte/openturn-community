@@ -339,7 +339,8 @@ def test_actual_role_cannot_allocate_past_global_storage_ceiling(access, table, 
         c.exec_driver_sql("SET LOCAL session_replication_role='origin'")
         c.exec_driver_sql(f"SET LOCAL ROLE {role}")
         c.exec_driver_sql(sql)
-    assert exc.value.orig.sqlstate == "53000"
+    if exc.value.orig.sqlstate != "53000":
+        raise exc.value  # As it is, so that a hosted run can report its code.
 
 
 @pytest.mark.skipif(psycopg is None, reason="Optional PostgreSQL dependency")

@@ -178,7 +178,7 @@ class Worker:
                     self.pipe.send({"op": "stop"})
                 except (EOFError, BrokenPipeError):
                     pass
-                self.process.join(2)
+                self.process.join(20)  # As long as it may take to start. A busy machine can pause for seconds.
                 if self.process.is_alive():
                     self.kill()
                     if check_exit:

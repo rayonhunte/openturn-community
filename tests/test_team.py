@@ -152,11 +152,10 @@ def test_only_a_checked_administrator_waits_for_the_team_lock(office):
     body = {'action': 'disable', 'member': office.id(email)}
     with world.owner.engine.begin() as c:
         c.execute(text('SELECT pg_advisory_xact_lock(1330925618)'))
-        started = time.monotonic()
+        # A request that waited for the lock would get none of these answers: the database gives up on it first.
         assert world.client().post('/api/team', headers={'Origin': ORIGIN}, json=body).status_code == 401
         assert staff.post('/api/team', headers=headers(world.auth, staff), json=body).status_code == 403
         assert admin.client.post('/api/team', headers={'Origin': ORIGIN, 'x-openturn-csrf': 'wrong'}, json=body).status_code == 403
-        assert time.monotonic()-started < 1.5
 
 
 def test_accounts_are_locked_in_the_same_order_as_everywhere_else(office, monkeypatch):

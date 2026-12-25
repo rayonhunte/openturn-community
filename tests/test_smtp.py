@@ -161,12 +161,28 @@ def test_unencrypted_mail_reaches_only_private_addresses(mail, monkeypatch):
 
     def resolves(*addresses):
         monkeypatch.setattr(smtp.socket, 'getaddrinfo', lambda *_, **__: [(2, 1, 6, '', (a, 25)) for a in addresses])
-    for addresses in (('8.8.8.8',), ('10.0.0.5', '8.8.8.8'), ()):
+    for addresses in (('8.8.8.8',), ('10.0.0.5', '8.8.8.8'), ('::1', '127.0.0.1', '8.8.8.8'), ()):
         resolves(*addresses)
         with pytest.raises(TemporaryFailure, match='provider_config'):
             adapter.send(message())
     resolves('10.0.0.5')
-    assert smtp.private_address('mail', 25) == '10.0.0.5' and ipaddress.ip_address('10.0.0.5').is_private
+    assert smtp.private_addresses('mail', 25) == ['10.0.0.5'] and ipaddress.ip_address('10.0.0.5').is_private
+    assert len(server.mails) == 1
+
+
+@pytest.mark.parametrize('addresses', [('::1', '127.0.0.1'), ('127.0.0.1', '::1')])
+def test_unencrypted_mail_tries_every_private_address(mail, monkeypatch, addresses):
+    """A name can lead to IPv6 first while the server answers only on IPv4, as `localhost` does on some machines."""
+    server, adapter = mail('none')
+    monkeypatch.setattr(smtp.socket, 'getaddrinfo', lambda host, port, *_, **__: [
+        (socket.AF_INET6 if ':' in a else socket.AF_INET, socket.SOCK_STREAM, 6, '', (a, port))
+        for a in (addresses if host == 'localhost' else (host,))])
+    assert adapter.send(message()) and len(server.mails) == 1
+    with socket.socket() as reserved:
+        reserved.bind(('127.0.0.1', 0))  # Held but never listening, so nothing answers on any of them.
+        adapter.port = reserved.getsockname()[1]
+        with pytest.raises(TemporaryFailure, match='provider_unavailable'):
+            adapter.send(message())
     assert len(server.mails) == 1
 
 
@@ -203,10 +219,10 @@ def test_a_slow_server_cannot_outlast_the_workers_claim(mail, monkeypatch, secur
     """Each answer comes in time, but together they would let another run send the same message."""
     monkeypatch.setattr(smtp, 'BUDGET', .5, raising=False)
     server, adapter = mail(security, delay=.2, adapter={'username': 'queue', 'password': 'secret-phrase'})
-    started = time.monotonic()
     with pytest.raises(TemporaryFailure, match='provider_unavailable'):
         adapter.send(message())
-    assert time.monotonic()-started < 1.2 and not server.mails
+    # One command each .2 seconds: the fourth would start after the budget, however slow this machine is.
+    assert len(server.commands) <= 3 and not server.mails
 
 
 def test_the_longest_send_fits_inside_the_claim():

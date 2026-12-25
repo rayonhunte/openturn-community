@@ -212,6 +212,49 @@ def test_progress_lines_name_the_step_that_failed_without_private_detail(tmp_pat
     service.start.assert_not_called()
 
 
+def test_a_failed_test_reports_its_name_and_database_error_code_and_nothing_else(tmp_path, capsys):
+    """Runs the real tests/conftest.py, on two workers as the hosted run does."""
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tests / "__init__.py").touch()
+    (tests / "conftest.py").write_text((ROOT / "tests/conftest.py").read_text())
+    (tests / "test_sample.py").write_text("""
+import pytest
+
+class Failure(Exception):
+    def __init__(self, code):
+        super().__init__("synthetic-private-message")
+        self.orig = self if code is None else type("Driver", (), {"sqlstate": code})()
+
+@pytest.mark.parametrize("value", ["synthetic-private-token"])
+def test_full(value):
+    raise Failure("53100")
+
+@pytest.mark.parametrize("code", [None, "synthetic-private-code"])
+def test_no_code(code):
+    raise Failure(code)
+
+def test_expected():
+    with pytest.raises(Failure):
+        raise Failure("53000")
+""")
+    with pytest.raises(CheckFailed, match="backend"):
+        integration.backend_run([sys.executable, "-m", "pytest", "-q", "-n", "2", "-p", "no:cacheprovider",
+                                 "--rootdir=" + str(tmp_path), "--basetemp=" + str(tmp_path / "temp"),
+                                 "--junitxml=" + str(tmp_path / "backend.xml"), str(tests)],
+                                "backend", tmp_path, env={**environment(), "PYTHONPATH": str(ROOT)}, timeout=60)
+    assert "synthetic-private-message" in (tmp_path / "backend.xml").read_text()
+    (tmp_path / "backend-serial.xml").write_text("<testsuites")  # A broken report hides nothing else.
+    integration.failure_details(tmp_path)
+    assert capsys.readouterr().out.splitlines() == [
+        "backend: failed (private diagnostics retained locally)",
+        "backend: failing test tests.test_sample::test_full",
+        "backend: failing test tests.test_sample::test_no_code",
+        "backend: database error 53100 in tests.test_sample::test_full",
+        "backend: stopped in call test_sample.py:11 Failure in tests.test_sample::test_full",
+        "backend: stopped in call test_sample.py:15 Failure in tests.test_sample::test_no_code"]
+
+
 def test_partial_owned_startup_is_cleaned_and_reports_only_fixed_status(tmp_path, monkeypatch):
     manifest = tmp_path / "services.json"
     def start():

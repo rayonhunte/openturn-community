@@ -618,12 +618,14 @@ def test_absolute_expiry_while_waiting_for_workspace_rejects_command(secured):
             c.execute(text('SELECT * FROM openturn.workspaces WHERE tenant_id=:tenant_id '
                            'AND workspace_id=:workspace_id FOR UPDATE'), store.scope)
             holder_pid = c.execute(text('SELECT pg_backend_pid()')).scalar_one()
-            age(auth, client, "expires_at=clock_timestamp()+interval '300 milliseconds'")
+            # Long enough for a slow machine to reach the lock first, and shorter than the wait for a lock may last.
+            age(auth, client, "expires_at=clock_timestamp()+interval '3 seconds'")
+            expired = time.monotonic()+3.1
             worker.start()
             class Holder:
                 backend_pid = holder_pid
             wait_blocked(store, worker, Holder())
-            time.sleep(.35)
+            time.sleep(max(0, expired-time.monotonic()))
         assert worker.receive()['status'] == 401
         assert store.get() == state
     finally:

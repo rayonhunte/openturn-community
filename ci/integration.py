@@ -3,6 +3,7 @@ import argparse
 import importlib.util
 import json
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -69,6 +70,27 @@ def stage(label):
     print(label + ": passed", flush=True)
 
 
+def backend_run(args, label, private, **options):
+    """Run one part of the backend tests and name the ones that fail.
+
+    Only a test's module and function are printed. Its parameters, message and output can hold fixture
+    credentials, so they stay in the private report.
+    """
+    try:
+        run(args, label, private, **options)
+    except CheckFailed:
+        try:
+            cases = list(ET.parse(Path(private) / (label + ".xml")).getroot().iter("testcase"))
+        except (OSError, ET.ParseError):
+            cases = []  # Stopped before it could write a report.
+        failing = {"::".join(filter(None, (case.get("classname"), case.get("name", "").partition("[")[0])))
+                   for case in cases if case.find("failure") is not None or case.find("error") is not None}
+        for name in sorted(failing):
+            if re.fullmatch(r"tests\.\w+(\.\w+)*(::\w+)?", name):
+                print(f"{label}: failing test {name}", flush=True)
+        raise
+
+
 def backend_count(*paths):
     cases = [c for path in paths for c in ET.parse(path).getroot().iter("testcase")]
     if len(cases) < 482 or any(c.find(tag) is not None for c in cases for tag in ("skipped", "error", "failure")):
@@ -77,6 +99,29 @@ def backend_count(*paths):
     if not REQUIRED_MODULES <= modules:
         raise CheckFailed("backend-modules")
     return len(cases)
+
+
+def failure_details(private):
+    """Say where each failed test stopped, the kind of error, and the database's own five-character code if it has
+    one. These name code, never data. The message, SQL and test parameters stay in the private report."""
+    found = set()
+    for label in ("backend", "backend-serial"):
+        try:
+            cases = list(ET.parse(Path(private) / (label + ".xml")).getroot().iter("testcase"))
+        except (OSError, ET.ParseError):
+            continue  # Not run, or stopped before it could write a report.
+        for case in cases:
+            name = case.get("classname", "") + "::" + case.get("name", "").partition("[")[0]
+            if not re.fullmatch(r"tests(\.\w+)+::\w+", name):
+                continue
+            for item in case.iterfind("properties/property"):
+                kind, value = item.get("name"), item.get("value", "")
+                if kind == "sqlstate" and re.fullmatch(r"[0-9A-Z]{5}", value):
+                    found.add(f"{label}: database error {value} in {name}")
+                if kind == "stopped" and re.fullmatch(r"(setup|call|teardown) \w+\.py:[0-9]+ \w+", value):
+                    found.add(f"{label}: stopped in {value} in {name}")
+    for line in sorted(found):
+        print(line, flush=True)
 
 
 def browser_count(path, expected):
@@ -111,7 +156,8 @@ BROWSER_PARALLEL = 4
 BROWSER_ORDER = ("workflows", "abuse", "demo", "guest-review", "guest-main", "staff", "privacy", "accounts",
                  "accounts-privacy")
 FIXTURE_PORTS = (4328, 4329, *BROWSER_PORTS, 55432, 55435, 55436)
-BACKEND_WORKERS = 8
+# More workers than processors finish no sooner. They only slow each test, until its waits reach real time limits.
+BACKEND_WORKERS = min(8, max(2, os.cpu_count() or 2))
 
 
 def backend_commands(private):
@@ -306,8 +352,8 @@ def main():
                    OPENTURN_TEST_AUTH_MANIFEST=str(service.MANIFEST))
         print("backend: started (the full test suite takes several minutes)", flush=True)
         parallel, serial = backend_commands(private)
-        run(parallel, "backend", private, env=env, timeout=600)
-        run(serial, "backend-serial", private, env=env, timeout=300)
+        backend_run(parallel, "backend", private, env=env, timeout=600)
+        backend_run(serial, "backend-serial", private, env=env, timeout=300)
         with stage("backend-coverage"):
             backend = backend_count(private / "backend.xml", private / "backend-serial.xml")
         run(["bun", "build", "./web/main.tsx", "--outdir", str(service.DIRECTORY / "dist"),
@@ -330,6 +376,7 @@ def main():
         # Exceptions, SQL and assertion bodies can contain ephemeral authentication material.
         # Only fixed aggregate fields are emitted/uploaded; private files are never artifact paths.
         status = "failed"
+        failure_details(private)
     finally:
         for sig in previous:
             signal.signal(sig, signal.SIG_IGN)

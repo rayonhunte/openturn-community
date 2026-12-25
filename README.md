@@ -1,17 +1,46 @@
 # OpenTurn
 
-A queue and appointment system you run yourself. Customers take a ticket or book a time, staff call them to a bay, and a screen in the room shows who is next. Walk-ins and bookings share one set of bays, so neither can promise time the other already used.
+**Queue tickets and appointments for a business with a waiting room, on a machine you own.**
 
-OpenTurn is made by [HunteInvest](https://openturn.hunteinvest.com/welcome) and licensed under the [GNU AGPL-3.0](LICENSE).
+[![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-174d40)](LICENSE) [![Latest version](https://img.shields.io/github/v/tag/rayonhunte/openturn-community?label=version&color=174d40)](https://github.com/rayonhunte/openturn-community/tags) [![Live demo](https://img.shields.io/badge/demo-try%20it-174d40)](https://openturn.hunteinvest.com)
+
+![Five steps in OpenTurn: a customer picks a service, gets ticket OT-105 with an estimated wait, staff call it to Bay 02, the ticket says to go to Bay 02, and the waiting-room screen shows the same.](docs/images/openturn-tour.gif)
+
+Customers take a ticket or book a time, staff call them to a bay, and a screen in the room shows who is next. Walk-ins and bookings share one set of bays, so neither can promise time the other already used. It suits repair shops, barbers, service counters and anywhere else people wait their turn.
+
+**[Try the live demo](https://openturn.hunteinvest.com)** · **[Install it](#run-it-for-your-business)** · **[Ways to help](CONTRIBUTING.md#ways-to-help)**
 
 > **Work in progress.** This is an early release, numbered below 1.0. It has been installed and used on a few machines, not many. Read [Supported systems](docs/self-hosting.md#supported-systems) for what has been tried and what has not, keep backups, and expect changes between releases.
+
+| Staff desk | Waiting-room screen | Customer's ticket |
+| --- | --- | --- |
+| <img src="docs/images/staff-desk.png" width="360" alt="The staff desk: Bay 01 is serving ticket OT-101, and Bay 02 has called OT-105 with a Start service button."> | <img src="docs/images/waiting-room.png" width="360" alt="The waiting-room screen: OT-101 is in service at Bay 01, and OT-105 is asked to go to Bay 02."> | <img src="docs/images/phone-ticket.png" width="150" alt="A ticket on a phone: OT-105, called to bay, please go to Bay 02 now."> |
+
+The pictures show the demo and its fictional bike shop.
+
+## What it does
+
+- Live queue and appointments with estimated waits, in your business's own time zone and hours
+- Staff desk, a Team screen for accounts, and settings where an administrator adds, changes and removes services and bays
+- Customer tickets that keep working on their phone, with optional email updates
+- A public board that shows ticket numbers only, never names
+- Your business's own name and colour on staff and customer pages, with "Powered by OpenTurn" in small letters
+- English pages and emails, with a draft Spanish translation and a file you can translate into other languages
+- Administrators sign in with a password and an authenticator app
+
+## What it does not do yet
+
+- More than one business per install.
+- Text message or WhatsApp updates.
+- A logo of your own, or a full colour theme.
 
 ## Run it for your business
 
 You need a machine with Docker. No account with any outside service is needed.
 
 ```bash
-cd selfhost
+git clone https://github.com/rayonhunte/openturn-community openturn
+cd openturn/selfhost
 ./openturn install
 ```
 
@@ -23,7 +52,7 @@ It asks how people will reach it, starts everything, and prints a link to create
 
 [openturn.hunteinvest.com](https://openturn.hunteinvest.com) uses fictional data that is deleted after 48 hours. Do not enter real customer details.
 
-Or run the same demo on your own Linux machine, with Python 3.12 and [Bun](https://bun.sh):
+Or run the same demo on your own Linux machine, with Python 3.12 and [Bun](https://bun.sh). From the `openturn` folder:
 
 ```bash
 python3.12 -m venv .venv
@@ -35,25 +64,11 @@ bun run build
 
 Open http://127.0.0.1:4317, and stop it with `./stop.sh`.
 
-## What it does
-
-- Live queue and appointments with estimated waits, in your business's own time zone and hours
-- Staff desk, a Team screen for accounts, and settings where an administrator adds, changes and removes services and bays
-- Customer tickets that keep working on their phone, with optional email updates
-- A public board that shows ticket numbers only, never names
-- Your business's own name and colour on staff and customer pages, with "Powered by OpenTurn" in small letters
-- Administrators sign in with a password and an authenticator app
-
-## What it does not do yet
-
-- More than one business per install.
-- Text message or WhatsApp updates.
-- A logo of your own, or a full colour theme.
-
 ## More
 
 - [Built-in accounts](docs/accounts.md) · [Security boundaries](docs/security-boundaries.md) · [HTTP API](docs/api.md)
-- [Ask for a feature or report a problem](CONTRIBUTING.md). Outside code is not accepted at this time.
+- Built with Python, FastAPI, PostgreSQL, React and TypeScript
+- [Ask for a feature, report a problem or help test](CONTRIBUTING.md). Outside code is not accepted at this time.
 - [Report a security problem privately](SECURITY.md)
 
 ## Your customers' data

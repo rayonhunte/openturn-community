@@ -38,12 +38,12 @@ HOST = re.compile(r"[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?")
 SECURITY = ("starttls", "tls", "none")
 
 
-def private_address(host: str, port: int) -> str:
-    """One address of a server on this machine or a private network. Refuses a name that also leads elsewhere."""
+def private_addresses(host: str, port: int) -> list[str]:
+    """The addresses of a server on this machine or a private network. Refuses a name that also leads elsewhere."""
     found = [ipaddress.ip_address(item[4][0]) for item in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)]
     if not found or not all(address.is_private for address in found):
         raise TemporaryFailure("provider_config")
-    return str(found[0])
+    return list(dict.fromkeys(map(str, found)))
 
 
 class _Bounded:
@@ -62,6 +62,26 @@ class _Bounded:
 
 class _Plain(_Bounded, smtplib.SMTP):
     pass
+
+
+class _Private(_Plain):
+    """Connects to the very addresses that were checked, not to the name again. A name can lead to several, such
+    as IPv6 and IPv4, while the server answers on only one, so each is tried within the time one would get."""
+
+    def __init__(self, addresses, *args, **options):
+        self._addresses = addresses
+        super().__init__(addresses[0], *args, **options)
+
+    def _get_socket(self, _host, port, timeout):
+        for address in self._addresses:
+            try:
+                connected = socket.create_connection((address, port), timeout/len(self._addresses))
+            except OSError as error:
+                failure = error
+            else:
+                connected.settimeout(timeout)
+                return connected
+        raise failure
 
 
 class _Encrypted(_Bounded, smtplib.SMTP_SSL):
@@ -143,10 +163,10 @@ class SmtpAdapter:
         name = urlsplit(self.origin).hostname  # Say who we are without looking up this container's name.
         if self.security == "tls":
             connection = _Encrypted(self.host, self.port, name, timeout=TIMEOUT, context=self._context)
+        elif self.security == "starttls":
+            connection = _Plain(self.host, self.port, name, timeout=TIMEOUT)
         else:
-            # Without encryption, connect to the very address that was checked, not to the name again.
-            target = self.host if self.security == "starttls" else private_address(self.host, self.port)
-            connection = _Plain(target, self.port, name, timeout=TIMEOUT)
+            connection = _Private(private_addresses(self.host, self.port), self.port, name, timeout=TIMEOUT)
         try:
             if self.security == "starttls":
                 connection.starttls(context=self._context)

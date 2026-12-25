@@ -8,6 +8,23 @@ import pytest
 from backend.pg_config import local_url
 
 
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(item, call):
+    """Keep where a failed test stopped, and the database's own error code. ci/integration.py prints these, and
+    never the message."""
+    report = yield
+    if report.failed:
+        error = call.excinfo.value
+        ours = [entry for entry in call.excinfo.traceback if Path(entry.path).parent == Path(__file__).parent]
+        if ours:
+            item.user_properties.append(("stopped", f"{report.when} {Path(ours[-1].path).name}:{ours[-1].lineno+1} "
+                                                    f"{type(error).__name__}"))
+        code = getattr(getattr(error, "orig", error), "sqlstate", None)
+        if code:
+            item.user_properties.append(("sqlstate", code))  # Written to the report once the test is torn down.
+    return report
+
+
 @pytest.fixture(scope="session")
 def postgres_url(tmp_path_factory):
     url = os.environ.get("OPENTURN_TEST_POSTGRES_URL")
