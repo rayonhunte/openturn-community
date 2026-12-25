@@ -328,11 +328,12 @@ def test_landing_page_is_served_with_security_headers(client):
     assert r.headers["referrer-policy"] == "same-origin"  # The waitlist form post must keep its real Origin.
     page = r.text
     for text in ["Try the demo", 'href="/"', "mailto:", "Join the hosted waitlist", "AGPL-3.0",
-                 '<meta name="robots" content="noindex">', "$10.99", "$109.90", "About the demo",
+                 '<meta property="og:title"', "$10.99", "$109.90", "About the demo",
                  "Deleted after 48 hours", '<a class="btn light" href="https://github.com/rayonhunte/openturn-community">Source code</a>',
                  '>help@hunteinvest.com</a>', "WhatsApp updates for your customers", "provider-neutral interface"]:
         assert text in page, text
     assert "<script" not in page  # Static page: nothing to execute under the CSP.
+    assert "noindex" not in page  # The project's front page: search engines may list it.
     # Monthly/yearly is a CSS-only radio toggle: monthly by default, no script.
     assert '<input class="sr-only" type="radio" name="billing" id="bill-month" checked>' in page
     assert '<input class="sr-only" type="radio" name="billing" id="bill-year">' in page

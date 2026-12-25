@@ -1,1 +1,8 @@
 blank_issues_enabled: false
+contact_links:
+  - name: Security problem
+    url: https://github.com/rayonhunte/openturn-community/security/advisories/new
+    about: Report it privately here, never in a public issue.
+  - name: Help with an install
+    url: https://github.com/rayonhunte/openturn-community/blob/main/docs/self-hosting.md
+    about: The self-hosting guide covers setup, certificates, email, backups and upgrades.

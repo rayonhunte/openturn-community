@@ -53,12 +53,12 @@ All of them run without root, without extra privileges and with a read-only file
 Get OpenTurn's files, then run the installer from the `selfhost` folder:
 
 ```bash
-git clone ADDRESS openturn
+git clone https://github.com/rayonhunte/openturn-community openturn
 cd openturn/selfhost
 ./openturn install
 ```
 
-`ADDRESS` is the repository's address: the **Code** button on its page shows it. You can also download the ZIP from that button and unpack it. On a Mac or on Windows, read that system's section first.
+You can also download the ZIP from the **Code** button on [the repository's page](https://github.com/rayonhunte/openturn-community) and unpack it. On a Mac or on Windows, read that system's section first.
 
 It asks how people will reach OpenTurn, writes `settings.env` with generated secrets, starts everything and prints a link. Open the link within an hour (it works once), describe your business and choose your password. Have an authenticator app ready: administrators need one.
 

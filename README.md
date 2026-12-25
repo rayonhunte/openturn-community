@@ -36,7 +36,7 @@ The pictures show the demo and its fictional bike shop.
 
 ## Run it for your business
 
-You need a machine with Docker. No account with any outside service is needed.
+You need Linux, a Mac, or Windows with WSL 2, with Git, Docker 27 or newer and Docker Compose 2.30 or newer, and ports 80 and 443 free. No account with any outside service is needed.
 
 ```bash
 git clone https://github.com/rayonhunte/openturn-community openturn
@@ -52,7 +52,7 @@ It asks how people will reach it, starts everything, and prints a link to create
 
 [openturn.hunteinvest.com](https://openturn.hunteinvest.com) uses fictional data that is deleted after 48 hours. Do not enter real customer details.
 
-Or run the same demo on your own Linux machine, with Python 3.12 and [Bun](https://bun.sh). From the `openturn` folder:
+Or run the same demo on your own Linux machine, with Python 3.12 or 3.13 and [Bun](https://bun.sh). From the `openturn` folder:
 
 ```bash
 python3.12 -m venv .venv
@@ -62,7 +62,7 @@ bun run build
 ./start.sh
 ```
 
-Open http://127.0.0.1:4317, and stop it with `./stop.sh`.
+Open http://127.0.0.1:4317, and stop it with `./stop.sh`. With Python 3.13, write `python3.13` in the first line. If that line fails on Debian or Ubuntu, install the matching `python3.12-venv` or `python3.13-venv` package first.
 
 ## More
 

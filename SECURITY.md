@@ -1,6 +1,6 @@
 # Reporting a security problem
 
-Email **help@hunteinvest.com** with the subject "OpenTurn security". Please do not open a public issue.
+[Report it privately on GitHub](https://github.com/rayonhunte/openturn-community/security/advisories/new), or email **help@hunteinvest.com** with the subject "OpenTurn security". Please do not open a public issue.
 
 Include the version (`git describe --tags --always`), what you did, and what happened. Do not include real customer data, and test only on an install you own, not on the HunteInvest demo.
 

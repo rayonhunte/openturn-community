@@ -21,7 +21,7 @@ def validate(workflow=None):
         raise ValueError("Repository/deployment secrets are not authorized")
     if set(workflow["on"]) != {"pull_request", "push", "workflow_dispatch"}:
         raise ValueError("Unexpected workflow trigger")
-    if any(workflow["on"][event]["branches"] != ["dev"] for event in ("push", "pull_request")):
+    if any(workflow["on"][event]["branches"] != ["dev", "main"] for event in ("push", "pull_request")):
         raise ValueError("Unexpected target branch")
     if workflow["permissions"] != {"contents": "read"}:
         raise ValueError("Workflow permissions exceed approval")

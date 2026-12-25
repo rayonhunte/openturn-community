@@ -18,6 +18,7 @@ import './accessibility.css';
 import './guest.css';
 type View='overview'|'customer'|'staff'|'admin'|'inbox'|'board';
 type Snapshot=Omit<State,'receipts'|'expiresAt'>&{expiresAt:number;now:number;forecasts:Record<string,Estimate>;availability:Availability;dispatch:Record<string,{ticketId:string|null;reason:string}>;storage:string;name?:string;template?:string|null;tzOffset?:number;timeZone?:string|null};
+const UNREACHABLE='The demo could not be reached just now. It tries again every few seconds.';
 function App(){
  const display=new URLSearchParams(location.search).get('display')==='1';
  const [s,setS]=useState<Snapshot|null>(null),[view,setView]=useState<View>((new URLSearchParams(location.search).get('view') as View)||'overview'),[svc,setSvc]=useState(new URLSearchParams(location.search).get('service')||'check'),[booking,setBooking]=useState(false),[available,setAvailable]=useState<{at:number;laneId:string}[]>([]),[chosen,setChosen]=useState(''),[mine,setMine]=useState<string[]>(JSON.parse(localStorage.getItem('openturn-tickets')||'[]')),[error,setError]=useState(''),[busy,setBusy]=useState(false),[toast,setToast]=useState(''),[walk,setWalk]=useState<number|null>(null),[tour,setTour]=useState<TourId|null>(null),[confirm,setConfirm]=useState<'seed'|'empty'|'expire'|null>(null),[moving,setMoving]=useState<string|null>(null),[clash,setClash]=useState<string|null>(null);
@@ -28,7 +29,7 @@ function App(){
  useEffect(()=>{if(clash)document.querySelector('.clash')?.scrollIntoView({block:'nearest'});},[clash]);
  useEffect(()=>{if(resetError)document.getElementById('reset-error')?.focus();},[resetError]);
  const loaded=useRef(false);
- async function refresh(){try{if(!loaded.current){const c=await fetch('/api/sandbox');if(c.ok&&(await c.json()).role==='none'){setNeeds(true);setS(null);return;}}const r=await fetch('/api/state');if(r.status===404&&(await r.clone().json().catch(()=>({}))).needsSandbox){loaded.current=false;setNeeds(true);setS(null);return;}if(!r.ok)throw Error('Unable to reach the local demo.');loaded.current=true;setNeeds(false);setS(await r.json());}catch(e){setError(String(e));}}
+ async function refresh(){try{if(!loaded.current){const c=await fetch('/api/sandbox');if(c.ok&&(await c.json()).role==='none'){setNeeds(true);setS(null);return;}}const r=await fetch('/api/state');if(r.status===404&&(await r.clone().json().catch(()=>({}))).needsSandbox){loaded.current=false;setNeeds(true);setS(null);return;}if(!r.ok)throw Error();const next=await r.json();loaded.current=true;setNeeds(false);setS(next);setError(e=>e===UNREACHABLE?'':e);}catch{setError(UNREACHABLE);}}
  useEffect(()=>{void refresh();const id=setInterval(()=>void refresh(),3000);return()=>clearInterval(id);},[]);
  useEffect(()=>{if(s&&!s.services.some(x=>x.id===svc)){const f=s.services.find(x=>x.enabled)??s.services[0];if(f)setSvc(f.id);}},[s,svc]);
  useEffect(()=>{if(s?.name)document.title='OpenTurn · '+s.name;},[s?.name]);

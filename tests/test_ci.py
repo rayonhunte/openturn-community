@@ -289,6 +289,50 @@ def test_cleanup_refuses_an_unverified_container_id(tmp_path, monkeypatch):
     assert all(c.args[0] != "rm" for c in docker.call_args_list)
 
 
+def test_failed_backend_tests_are_named_without_their_values_or_messages(tmp_path, monkeypatch, capsys):
+    """A hosted log has to say which test failed, and nothing a test held at the time."""
+    def failing(args, label, *_, **__):
+        root = ET.Element("testsuites")
+        for classname, name, tag in [("tests.test_auth", "test_sign_in[synthetic-private-token]", "failure"),
+                                     ("tests.test_auth", "test_sign_in[another]", "failure"),
+                                     ("tests.test_demo.TestReset", "test_reset", "error"),
+                                     ("", "tests.test_broken", "error"),
+                                     ("synthetic private words", "not a test", "failure"),
+                                     ("tests.test_auth", "test_fine", None)]:
+            case = ET.SubElement(root, "testcase", classname=classname, name=name)
+            if tag:
+                ET.SubElement(case, tag, message="synthetic-private-message").text = "synthetic-private-body"
+        ET.ElementTree(root).write(tmp_path / (label + ".xml"))
+        raise CheckFailed(label)
+    monkeypatch.setattr(integration, "run", failing)
+    with pytest.raises(CheckFailed):
+        integration.backend_run([], "backend", tmp_path)
+    assert capsys.readouterr().out.splitlines() == [
+        "backend: failing test tests.test_auth::test_sign_in",
+        "backend: failing test tests.test_broken",
+        "backend: failing test tests.test_demo.TestReset::test_reset"]
+
+
+@pytest.mark.parametrize("content", [None, "<testsuites"])
+def test_a_missing_or_broken_backend_report_still_reports_the_failed_run(tmp_path, monkeypatch, content):
+    if content:
+        (tmp_path / "backend.xml").write_text(content)
+    monkeypatch.setattr(integration, "run", Mock(side_effect=CheckFailed("backend")))
+    with pytest.raises(CheckFailed, match="backend"):
+        integration.backend_run([], "backend", tmp_path)
+
+
+@pytest.mark.parametrize("event", ["push", "pull_request"])
+@pytest.mark.parametrize("branches", [["dev"], ["main"], ["dev", "main", "other"], ["**"]])
+def test_workflow_policy_runs_on_dev_and_main_only(event, branches):
+    """The private repository works in dev; the public one has only main."""
+    workflow = yaml.load((ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)
+    assert workflow["on"][event]["branches"] == ["dev", "main"]
+    workflow["on"][event]["branches"] = branches
+    with pytest.raises(ValueError, match="target branch"):
+        policy.validate(workflow)
+
+
 @pytest.mark.parametrize("damage", ["gate", "runner", "permissions", "trigger", "action", "artifact", "retention", "verification"])
 def test_workflow_policy_rejects_paid_privileged_or_unverified_changes(damage):
     workflow = yaml.load((ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)
@@ -588,3 +632,23 @@ def test_javascript_audit_drops_only_waived_entries_from_bun_json(monkeypatch, t
         audit({"picomatch": [waived, other]})
     with pytest.raises(ValueError):
         audit({"picomatch": [{"id": 1}]})
+
+
+def test_an_image_download_is_tried_again_and_a_lasting_failure_still_stops_the_run(tmp_path, monkeypatch):
+    tried, pauses, failures = [], [], 2
+
+    def run(args, label, directory, *, env=None):
+        tried.append((args[-1], label))
+        if len(tried) <= failures:
+            raise CheckFailed(label)
+
+    monkeypatch.setattr(integration, "run", run)
+    monkeypatch.setattr(integration.time, "sleep", pauses.append)
+    integration.pull_image("pinned", "image-1", tmp_path, {})
+    assert tried == [("pinned", "image-1"), ("pinned", "image-1-retry-1"), ("pinned", "image-1-retry-2")]
+    assert pauses == [10, 30]
+    tried.clear()
+    failures = 99
+    with pytest.raises(CheckFailed):
+        integration.pull_image("pinned", "image-1", tmp_path, {})
+    assert len(tried) == 4

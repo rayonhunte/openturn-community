@@ -70,6 +70,17 @@ def stage(label):
     print(label + ": passed", flush=True)
 
 
+def pull_image(image, label, private, env, waits=(10, 30, 60)):
+    """Download one pinned image. The registry sometimes refuses for a moment, so try again after a pause."""
+    for number, wait in enumerate(waits, 1):
+        try:
+            return run(["docker", "pull", image], label, private, env=env)
+        except CheckFailed:
+            time.sleep(wait)
+            label = label.partition("-retry-")[0] + "-retry-" + str(number)
+    run(["docker", "pull", image], label, private, env=env)
+
+
 def backend_run(args, label, private, **options):
     """Run one part of the backend tests and name the ones that fail.
 
@@ -340,7 +351,7 @@ def main():
             unused_ports()  # Before creating anything; an occupied local listener is never replaced.
         if args.pull:
             for i, image in enumerate(service.IMAGES):
-                run(["docker", "pull", image], "image-" + str(i), private, env=env)
+                pull_image(image, "image-" + str(i), private, env)
         with stage("fixture-services"):
             service.start()
         with stage("migrations"):

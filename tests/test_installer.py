@@ -10,10 +10,13 @@ from pathlib import Path
 from uuid import UUID
 
 import pytest
-from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 
-from backend import accounts
+pytest.importorskip('cryptography')  # The demo's own environment does not have it.
+
+from cryptography.fernet import Fernet  # noqa: E402
+
+from backend import accounts  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT/'selfhost/openturn'

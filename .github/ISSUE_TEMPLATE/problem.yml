@@ -1,17 +1,26 @@
 name: Problem
 description: Something does not work
-labels: [problem]
+labels: [bug]
 body:
   - type: markdown
-    attributes: {value: "**Never post passwords, keys, settings.env, backups or customer details.** For a security problem, see SECURITY.md instead."}
+    attributes:
+      value: "**Never post passwords, keys, settings.env, backups or customer details.** For a security problem, see SECURITY.md instead."
   - type: textarea
     id: happened
-    attributes: {label: What did you do, and what happened?}
-    validations: {required: true}
+    attributes:
+      label: "What did you do, and what happened?"
+    validations:
+      required: true
   - type: textarea
     id: doctor
-    attributes: {label: What does ./openturn doctor say?, render: text}
+    attributes:
+      label: "What does ./openturn doctor say?"
+      description: "Leave this empty if the problem is with the demo."
+      render: text
   - type: input
     id: version
-    attributes: {label: Version, description: "git describe --tags --always"}
-    validations: {required: true}
+    attributes:
+      label: Version
+      description: "git describe --tags --always"
+    validations:
+      required: true

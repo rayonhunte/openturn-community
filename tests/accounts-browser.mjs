@@ -73,8 +73,8 @@ try{
  assert.ok(business&&business!=='OpenTurn');assert.equal(await title(),business);assert.equal(await shade(),'');
  await page.getByRole('button',{name:'Configuration',exact:true}).click();await heading(page,'Name and colour');
  const card=page.locator('.brand-settings'),save=card.getByRole('button',{name:'Save name and colour',exact:true});
- // Buttons fade between colours, so wait for the one they settle on.
- const painted=colour=>page.waitForFunction(c=>getComputedStyle(document.querySelector('.brand-settings .btn.primary')).backgroundColor===c,colour);
+ // Buttons fade between colours, so wait for the one they settle on. A button under the pointer is darker, so move it off first.
+ const painted=async colour=>{await page.mouse.move(0,0);await page.waitForFunction(c=>getComputedStyle(document.querySelector('.brand-settings .btn.primary')).backgroundColor===c,colour);};
  assert.equal(await card.getByLabel('Business name',{exact:true}).inputValue(),business);
  await card.getByLabel('Business name',{exact:true}).fill('Corner Barbers');
  await card.getByLabel('Colour',{exact:true}).fill('#ffcc00');
