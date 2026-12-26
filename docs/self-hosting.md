@@ -15,11 +15,11 @@ Run OpenTurn for one business on your own machine. Everything it needs is open s
 
 ## Supported systems
 
-> **Advisory.** OpenTurn is built for Linux, and so far its full install test has run only on Ubuntu inside WSL 2 on Windows 11. Mac and Windows work, but with less proof behind them and with limits of their own. Read the row for your system before you rely on an install for a real business.
+> **Advisory.** OpenTurn is built for Linux, and its full install test passes on Ubuntu: on GitHub's Ubuntu 24.04 machines, and inside WSL 2 on Windows 11. Mac and Windows work, but with less proof behind them and with limits of their own. Read the row for your system before you rely on an install for a real business.
 
 | System | Standing | Limits to know |
 | --- | --- | --- |
-| Linux, Docker Engine | **Supported.** The release check runs a full install, backup, restore and upgrade | That check has run only on Ubuntu inside WSL 2, not yet on a standalone Linux server. With rootless Docker every visitor can appear as one address and share one set of rate limits |
+| Linux, Docker Engine | **Supported.** The release check runs a full install, backup, restore and upgrade | That check has run only on Ubuntu, without a domain. Other distributions, a rented server and a real domain have not been tried. With rootless Docker every visitor can appear as one address and share one set of rate limits |
 | Mac, Docker Desktop | **Works, lightly tested.** One full install and ticket run on a real Mac | Backup, restore and upgrade have not been run on a real Mac. Not tried with a domain. The Mac must not sleep. Every visitor can appear as one address and share one set of rate limits |
 | Windows 11, WSL 2 | **Works, partly tested.** The install test runs with Docker Engine inside Ubuntu on WSL 2 | Runs only inside WSL 2: there is no PowerShell installer. Opening it to other devices and starting it at boot are untested. Docker Desktop and Windows 10 are untested. Through port forwarding every visitor can appear as one address and share one set of rate limits |
 | Windows Server 2022 and newer, WSL 2 | **Untested.** The steps follow Windows' own documentation | Everything in the row above. Docker Desktop is not available, and a virtual machine needs nested virtualization. Try it on a spare machine first |
