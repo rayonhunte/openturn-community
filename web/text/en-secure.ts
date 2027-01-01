@@ -64,6 +64,7 @@ export const secure={
  'secure.tabs.desk':'Staff desk',
  'secure.tabs.settings':'Configuration',
  'secure.tabs.team':'Team',
+ 'secure.tabs.agents':'Agents',
  'secure.tabs.messages':'Customer messages',
  'secure.tabs.security':'Account security',
 

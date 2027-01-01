@@ -38,7 +38,7 @@ GROUPS = [
     ("privacy", "secure", None, [("auth-review-browser", "review-browser-results", 5),
                                  ("tenant-review-browser", "tenant-review-browser-results", 3)]),
     # The same staff sign-in checks with built-in accounts, so neither provider can drift from the other.
-    ("accounts", "local", None, [("accounts-browser", "accounts-browser-results", 6),
+    ("accounts", "local", None, [("accounts-browser", "accounts-browser-results", 10),
                                  ("auth-browser", "browser-results", 7)]),
     ("accounts-privacy", "local", None, [("auth-review-browser", "review-browser-results", 5)]),
 ]
@@ -46,11 +46,11 @@ REQUIRED_MODULES = {"test_hosted", "test_container_cleanup", "test_container_rev
                     "test_auth_review", "test_tenant_isolation", "test_tenant_review", "test_guests", "test_retention",
                     "test_abuse", "test_demo", "test_lifespan", "test_workflows", "test_workflow_api", "test_auth_provider",
                     "test_outbox", "test_outbox_delivery", "test_contacts", "test_resend", "test_resend_worker", "test_stop", "test_business_calendar",
-                    "test_local_identity", "test_selfhost", "test_installer", "test_smtp", "test_team", "test_brand", "test_ticket_history", "test_text"}
+                    "test_local_identity", "test_selfhost", "test_installer", "test_smtp", "test_team", "test_agents", "test_connect", "test_brand", "test_ticket_history", "test_text"}
 
 
 # The sum of every group's expected scenarios above; tests/test_ci.py keeps the two in step.
-BROWSER_TOTAL = 116
+BROWSER_TOTAL = 120
 
 
 @contextmanager
@@ -71,14 +71,21 @@ def stage(label):
 
 
 def pull_image(image, label, private, env, waits=(10, 30, 60)):
-    """Download one pinned image. The registry sometimes refuses for a moment, so try again after a pause."""
-    for number, wait in enumerate(waits, 1):
-        try:
-            return run(["docker", "pull", image], label, private, env=env)
-        except CheckFailed:
-            time.sleep(wait)
-            label = label.partition("-retry-")[0] + "-retry-" + str(number)
-    run(["docker", "pull", image], label, private, env=env)
+    """Download one pinned image.
+
+    A registry sometimes refuses this machine for longer than a pause, so other registries that hold the image are
+    asked in turn before each wait. The digest is the same in each, so Docker accepts only the same image."""
+    sources = [image, *TOOLCHAIN["image_mirrors"].get(image, [])]
+    for number, wait in enumerate((*waits, None)):
+        for place, source in enumerate(sources):
+            step = label + (f"-retry-{number}" if number else "") + (f"-mirror-{place}" if place else "")
+            try:
+                run(["docker", "pull", source], step, private, env=env)
+                return
+            except CheckFailed:
+                if wait is None and source == sources[-1]:
+                    raise
+        time.sleep(wait)
 
 
 def backend_run(args, label, private, **options):
@@ -110,6 +117,18 @@ def backend_count(*paths):
     if not REQUIRED_MODULES <= modules:
         raise CheckFailed("backend-modules")
     return len(cases)
+
+
+def container_step(private):
+    """Name the part of the container check that failed. Only these fixed names are printed."""
+    try:
+        lines = (Path(private) / "container-validation.log").read_text(errors="replace").splitlines()
+    except OSError:
+        return
+    for line in lines:
+        found = re.match(r"(image-(?:web|operator|demo|proxy)|container-smoke|selfhost-smoke): failed", line)
+        if found:
+            print(f"container-validation: stopped in {found[1]}", flush=True)
 
 
 def failure_details(private):
@@ -211,6 +230,7 @@ def services_module(private):
     service.PG, service.AUTH, service.MAIL = [prefix + "-" + name for name in ("postgres", "auth", "mail")]
     service.NETWORK = prefix
     service.IMAGES = list(TOOLCHAIN["images"].values())
+    service.MIRRORS = TOOLCHAIN["image_mirrors"]  # The container check starts these services again by itself.
     return service
 
 
@@ -380,8 +400,12 @@ def main():
             print("container-validation: skipped (quick run; not a release check)", flush=True)
         else:
             print("container-validation: started (image builds take several minutes)", flush=True)
-            run([sys.executable, '-m', 'ci.container'], 'container-validation', private, env=env, timeout=1500,
-                stop_timeout=70)
+            try:
+                run([sys.executable, '-m', 'ci.container'], 'container-validation', private, env=env, timeout=1500,
+                    stop_timeout=70)
+            except CheckFailed:
+                container_step(private)
+                raise
         status = "passed"
     except (Exception, KeyboardInterrupt):
         # Exceptions, SQL and assertion bodies can contain ephemeral authentication material.

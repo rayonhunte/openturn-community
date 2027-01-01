@@ -324,8 +324,9 @@ class SandboxStore:
                 result, changed = apply_command(state, command, key, version, real)
                 if changed:
                     self._write(connection, state)
-                return result
-        raise NoSandbox(say("store.sandbox.gone"))
+        if row is None:
+            raise NoSandbox(say("store.sandbox.gone"))
+        return result
 
     def reset(self, seed: bool = True) -> dict:
         """Clear runtime data and start a new generation; the 48-hour deadline stays."""

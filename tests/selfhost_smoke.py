@@ -386,6 +386,28 @@ def main():
         assert password not in logs and link.split('=', 1)[1] not in logs
         record('database-outage-recovery-and-no-secrets-in-logs')
         staff.close()
+
+        # An empty machine again, set up from a file by a program: no browser, and an answer it can read.
+        compose('--profile', 'setup', 'down', '--volumes')
+        settings.unlink()
+        openturn('install', '--local', 'localhost', '--https-port', str(HTTPS_PORT), '--http-port', str(HTTP_PORT))
+        described = {'name': 'Fictional barbers', 'administrator': 'owner@example.test', 'timeZone': 'America/Toronto',
+                     'openDays': ['Monday', 'Saturday'], 'opens': '09:00', 'closes': '17:30',
+                     'services': [{'name': 'Haircut', 'minutes': 30}], 'bays': [{'name': 'Chair 1'}]}
+        file = directory/'business.json'
+        file.write_text(json.dumps({**described, 'opens': '18:00'}))
+        refused = openturn('create-business', str(file), '--json', check=False)
+        assert refused.returncode == 1 and json.loads(refused.stdout)['problems'], refused.stdout
+        file.write_text(json.dumps(described))
+        created = json.loads(openturn('create-business', str(file), '--json').stdout)
+        assert created['ok'] and re.fullmatch(re.escape(ORIGIN)+'/#password=[A-Za-z0-9_-]{43}', created['link'])
+        assert openturn('staff', 'list').stdout.strip() == 'owner@example.test  admin  active, no password yet'
+        assert 'exited' in compose('ps', '-a', '--format', '{{.State}}', 'setup-page')
+        again = openturn('create-business', str(file), '--json', check=False)
+        assert again.returncode == 1 and 'already has a business' in json.loads(again.stdout)['error']
+        health = json.loads(openturn('doctor', '--json').stdout)
+        assert health['ok'] and {'docker', 'db', 'web', 'jobs', 'proxy', 'app', 'backup'} <= {c['check'] for c in health['checks']}
+        record('a-program-creates-the-business-from-a-file-and-reads-the-health-check')
         (directory/'results.json').write_text(json.dumps({**images, 'passed': checks}, indent=2)+'\n')
     except BaseException:
         (directory/'failure.log').write_text(compose('--profile', 'setup', 'logs', '--no-color', '--tail', '200', check=False).stdout)

@@ -80,6 +80,12 @@ def fingerprint(command: dict) -> str:
     return json.dumps(command, sort_keys=True, separators=(",", ":"))
 
 
+def settings(state: dict) -> str:
+    """What an administrator sets, to tell whether a command changed any of it."""
+    return json.dumps([state["services"], state["lanes"], state["open"], state["close"],
+                       *(state.get(key) for key in ("calendar", "limits", "timeZone", "tzOffset"))], sort_keys=True)
+
+
 def validate_receipts(state: dict) -> None:
     """Validate historical successes without re-executing commands against later state."""
     ticket_commands = {"join", "book", "call", "cancel", "checkin", "start", "complete", "noshow"}
@@ -465,12 +471,16 @@ class PostgresStore:
             pool = receipt_budget(connection, "openturn.command_receipts", self.scope, command["type"] in LIFECYCLE)
             if self._budget.get():
                 self._budget.get().scoped("staff-command", self.scope, actor_id)
+            before = settings(state)
             result = execute(state, command, real=real)
             state["version"] += 1
             state["receipts"][key] = {"fingerprint": value, "result": result}
             if actor_id:
                 state["receipts"][key]["actorId"] = actor_id
             self._write(connection, state, real, new_pool=pool)
+            if settings(state) != before:
+                connection.execute(text("""UPDATE openturn.workspaces SET settings_version=settings_version+1
+                    WHERE tenant_id=:tenant_id AND workspace_id=:workspace_id"""), self.scope)
             return result
 
     def reset(self, seed: bool = True) -> dict:

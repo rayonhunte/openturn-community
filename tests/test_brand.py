@@ -281,7 +281,7 @@ def test_the_guides_name_the_revision_the_code_requires(tmp_path):
     (tmp_path/'docs'/'container-deployment.md').unlink()
     assert guides_behind(tmp_path, REVISION) == ['container-deployment.md does not describe the revision']
     for guide in (tmp_path/'docs').glob('*.md'):
-        if guide.name not in {'accounts.md', 'api.md', 'security-boundaries.md', 'self-hosting.md'}:
+        if guide.name not in {'accounts.md', 'agent-setup.md', 'api.md', 'security-boundaries.md', 'self-hosting.md'}:
             guide.unlink()
     assert any(words.startswith('only ') for words in guides_behind(tmp_path, REVISION))
     (tmp_path/'ops/public_release.py').unlink()

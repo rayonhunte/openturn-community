@@ -76,6 +76,11 @@ def zone_name(state: dict) -> str:
     return state['calendar']['timeZone'] if state.get('calendar') else 'UTC'
 
 
+def local_time(state: dict, at: int) -> str:
+    """``at`` as the business's own date and time with its distance from UTC, to the minute."""
+    return datetime.fromtimestamp(at / 1000, _zone(state)).isoformat(timespec='minutes')
+
+
 def local_midnight(state: dict, at: int) -> int:
     """Epoch ms of the business-local midnight that starts the day containing ``at``."""
     day = business_date(state, at)

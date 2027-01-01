@@ -86,6 +86,8 @@ APPLY = text(f"""UPDATE openturn.outbox_messages SET status=:outcome
       AND (status='sent' OR status='delivered' AND :outcome='bounced') RETURNING {KEY}""")
 RETRY = text("""UPDATE openturn.outbox_messages SET status='pending',attempts=0,failure=NULL,next_attempt_at=:now
     WHERE message_id=:message_id AND status IN ('undeliverable','failed') AND expires_at>:now""")
+FINISHED = text("""INSERT INTO openturn.job_successes AS j (job,at) VALUES ('messages',clock_timestamp())
+    ON CONFLICT (job) DO UPDATE SET at=EXCLUDED.at""")
 
 
 class Notifier:
@@ -163,6 +165,8 @@ class Notifier:
         counts["claimed"] = len(claimed)
         for row in claimed:
             counts[self._attempt(row)] += 1
+        with self.engine.begin() as c:  # Read by the health check: this container's own record is not.
+            c.execute(FINISHED)
         if any(counts.values()):
             LOGGER.info("Notifier batch %s", " ".join(f"{k}={v}" for k, v in counts.items()))
         return counts

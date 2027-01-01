@@ -4,7 +4,7 @@ This is the current HTTP contract for the same-origin UI, not a public third-par
 
 ## Common admission and outcomes
 
-Demo mutations require JSON and `x-openturn-demo: local`; an Origin, when supplied, must match the local server. Secure mutations require the exact configured `Origin`, the appropriate HttpOnly browser cookie, JSON and `x-openturn-csrf` obtained through the corresponding bootstrap/session flow. Staff/guest command routes also require `idempotency-key` (1–100 characters). Local headers are not authorization for a hosted service. No endpoint accepts a browser-supplied provider bearer token as a substitute for these sessions.
+Demo mutations require JSON and `x-openturn-demo: local`; an Origin, when supplied, must match the local server. Secure mutations require the exact configured `Origin`, the appropriate HttpOnly browser cookie, JSON and `x-openturn-csrf` obtained through the corresponding bootstrap/session flow. Staff/guest command routes also require `idempotency-key` (1–100 characters). Local headers are not authorization for a hosted service. No endpoint accepts a browser-supplied provider bearer token as a substitute for these sessions. Only [`/mcp`](#agent-keys-and-mcp) takes an OpenTurn agent key, and nothing else does.
 
 The boundary limits request bodies/aggregate headers to 16 KiB, individual headers to 4 KiB, header count to 64, request targets to 2,048 bytes and body collection to five seconds. It rejects ambiguous singleton headers, duplicate JSON keys, unsupported encodings and unexpected command/query fields. Host/Origin/context checks can reject before route validation. Do not assume a reverse proxy uses identical wire-level limits.
 
@@ -105,6 +105,49 @@ The `source` field records desk/customer provenance; it does not turn a staff ro
 | `POST /auth/mfa/verify` | `factor` UUID, six-digit string `code`; rotate only after valid timely verification |
 
 These routes are registered only in secure mode. Bootstrap precedes login; `/auth/session` supplies the rotated verification value after sign-in. Logout can return `providerSignOutPending`: local access has ended but provider follow-up remains. Membership provisioning, password/factor recovery and key rotation are operator procedures, not HTTP signup APIs.
+
+## Agent keys and MCP
+
+| Method/path | Body/purpose |
+| --- | --- |
+| `GET /api/agents` | Two-step administrator: this business's keys, the latest 100 changes to them, and the address for agents. Never a key itself |
+| `POST /api/agents` | `action:"create"` with `name` (1 to 60 characters), optional `expiresAt` in milliseconds (90 days by default, 366 at most) and `permission`, `"read"` (the default), `"manage"`, `"staff"` or `"all"` (both; the last two need built-in accounts): answers with `secret`, once. `action:"cancel"` with `key` |
+| `POST /api/agents` with `action:"apps"` | `allow`, true or false: whether apps may ask to connect by signing in. False also cancels every app's key |
+| `POST /mcp` | An agent's requests, with `Authorization: Bearer` and the key. Cookies count for nothing |
+
+`/mcp` speaks the Model Context Protocol over HTTP, revision 2026-07-28, and the `initialize` opening of 2025-11-25 and 2025-06-18. Each POST holds one message and gets one JSON answer; there are no sessions or streams, so `GET` and `DELETE` get 405. The tools are `queue_now`, `wait_times`, `open_bays`, `today_summary`, `business_settings` and `app_health`. None takes arguments, and [accounts](accounts.md#keys-for-ai-agents) says what each returns.
+
+A key made with `manage` also lists `save_service`, `remove_service`, `save_bay`, `remove_bay`, `set_bay_open` and `set_hours`; `tools/list` describes their arguments. Each needs the `settingsVersion` from `business_settings` or from the agent's last change. Success answers with `done`, `repeated`, the `id` of the service or bay and, unless it is a repeat, `changed` and the new `settingsVersion`. An exact repeat within 48 hours is answered with `repeated: true` and changes nothing. A refusal, such as an old version, a wrong argument or a rule of the app, is a tool result with `isError: true` and a sentence that says why.
+
+A key made with `staff` lists `list_staff`, `add_staff` (`email`) and `turn_off_staff` (`id`). They need no settings version. A change answers with `done`, `changed` and the account's `id`; repeating one answers `changed: false`. No answer holds a password link.
+
+| Outcome | Meaning |
+| --- | --- |
+| 404 without a JSON-RPC body | No key works on this install and no business lets apps connect, so the address is switched off |
+| 401 | The key is missing, wrong, cancelled or ended, or its maker is no longer an administrator |
+| 403 | The request came from a page on another site |
+| 429 | More than 60 requests a minute with this key, 60 changes an hour in this business, or a wider limit; honor `Retry-After` |
+
+A request without an `Origin` is accepted here, because agents are not browsers; one with a different `Origin` is refused.
+
+### Apps that sign in
+
+An app can get its own key through OAuth 2.1 with PKCE, as the Model Context Protocol describes. All of this answers 404 until an administrator [lets apps connect](accounts.md#apps-that-sign-in).
+
+| Method/path | Body/purpose |
+| --- | --- |
+| `GET /.well-known/oauth-protected-resource/mcp`, also without `/mcp` | The resource, `https://your-address/mcp`, and its authorization server, `https://your-address`. A 401 from `/mcp` names this address |
+| `GET /.well-known/oauth-authorization-server` | The addresses below and what they support |
+| `POST /connect/register` | JSON with `redirect_uris` (1 to 10) and an optional `client_name`. Answers 201 with `client_id`. Nothing is stored: the ID is this description, signed |
+| `GET /connect` | The approval page, with `client_id`, `redirect_uri`, `response_type=code`, `code_challenge`, `code_challenge_method=S256`, and optional `state` and `resource` |
+| `POST /connect/token` | A form with `client_id` and either `grant_type=authorization_code`, `code`, `redirect_uri` and `code_verifier`, or `grant_type=refresh_token` and `refresh_token` |
+| `POST /api/connect` | The page's own: `action` `"look"`, `"approve"` or `"refuse"`, and `asked`, the app's request. Two-step administrator only |
+
+- An answer goes only to an address the app registered: `https`, or `http` on the device itself (`localhost`, `127.0.0.1`, `[::1]`), where the port may differ. Apps that use an address scheme of their own are refused.
+- The answer carries `iss`. A code works once, within two minutes.
+- Access lasts an hour, a refresh token until the app's last day. Each use of a refresh token gives a new one, and the old one still works for a minute. A code used twice, or a refresh token used after that minute, stops the app.
+- The administrator decides what the app may do, whatever `scope` it asks for. The token answer's `scope` says what was given: `read`, `manage`, `staff`.
+- Apps are public clients: there is no client secret, and Client ID Metadata Documents are not supported. These addresses do not accept requests from pages on other sites.
 
 ## Guests, publication and bearer links
 

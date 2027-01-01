@@ -71,6 +71,8 @@ Without questions:
 
 `--local` alone limits OpenTurn to the machine itself. Use `--https-port` and `--http-port` with `--local` if 443 or 80 is taken. Running `install` again is safe: it keeps your settings and data, and prints a new link only while there is no business yet.
 
+The setup page can be left out too: `./openturn create-business FILE` takes the business from a file and prints the administrator's link. [Setting up with an AI agent](agent-setup.md) has the file's form and works by hand as well.
+
 Keep a private copy of `settings.env`. Its keys cannot be replaced.
 
 Enter the services and bays you start with. An administrator can add, rename, pause and remove them later on the Configuration screen, up to 8 services and 6 bays. To allow more, raise the limits on the same screen: up to 50 services and 30 bays.
@@ -200,7 +202,7 @@ Things that differ on Windows:
 | Command | Use |
 | --- | --- |
 | `./openturn status` | Is everything running? |
-| `./openturn doctor` | Find problems, with a fix for each |
+| `./openturn doctor` | Find problems, with a fix for each, and say how old the last backup is. `--json` gives the same to a program |
 | `./openturn logs [SERVICE]` | Recent messages |
 | `./openturn staff add EMAIL staff` | Add someone, the same as the **Team** tab in the app; prints a link that sets their password once, for 24 hours. Use `admin` for an administrator |
 | `./openturn staff list` | Everyone who can sign in |
@@ -222,6 +224,12 @@ What does not change:
 
 - The line "OpenTurn by HunteInvest" stays at the foot of every page. The license asks every copy to keep it; see `NOTICE`.
 - There is one colour, not a full theme. A logo of your own, other fonts and a dark mode are not there.
+
+## AI agents
+
+An agent that can run commands on this machine can [install OpenTurn and create the business](agent-setup.md); you still choose your own password.
+
+An administrator can give an AI agent a key that reads the queue, waits, bays, today's totals and settings, from the **Agents** tab. You can also let a key change services, bays and hours, or add and turn off staff; a key only reads unless you choose that. It is off until you make a key. [How to connect one, and when a key stops](accounts.md#keys-for-ai-agents). An agent that runs outside your network can only connect if your address can be reached from there. An assistant on a phone can [connect by signing in](accounts.md#apps-that-sign-in) instead, if the internet can reach your address on port 443 with a public certificate.
 
 ## Language
 
@@ -281,7 +289,7 @@ Files collect in `selfhost/backups`; nothing deletes old ones. Deleted customer 
 
 - A restore first reads the whole backup into a separate database. If that fails, your data is not changed. It also saves the current data first, unless you add `--discard-current`.
 - A restore brings back the moment of the backup, including staff you removed since. Check `./openturn staff list`.
-- After a restore everyone signs in again, and email to customers is off so that old messages are not sent twice. Turn it on with `./openturn email on`.
+- After a restore everyone signs in again, every agent key is cancelled, and email to customers is off so that old messages are not sent twice. Turn it on with `./openturn email on`.
 - To move to another address, restore, change the address in `settings.env`, then run `./openturn start`.
 - With your own PostgreSQL, use that server's backups and keep a copy of `settings.env` and of any `OPENTURN_SMTP_CA_FILE`. Then upgrade with `./openturn upgrade --no-backup`.
 

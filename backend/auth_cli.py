@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 
+from .agents import cancel_all
 from .auth import Auth, AuthConfig
 from .postgres import PostgresStore
 
@@ -27,7 +28,9 @@ def main():
     try:
         auth = Auth(store, config)
         if args.revoke_all:
-            print(json.dumps({'sessionsRevoked': auth.revoke_all()}))
+            revoked = auth.revoke_all()
+            with store.engine.begin() as c:
+                print(json.dumps({'sessionsRevoked': revoked, 'agentKeysCancelled': cancel_all(c)}))
         else:
             enabled = False if args.disable else True if args.enable else None
             actor = auth.provision(args.subject, args.role, enabled=enabled)

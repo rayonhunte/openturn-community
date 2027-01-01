@@ -1,12 +1,15 @@
 """The installer script and the one-time setup page. No test here starts Docker or a container."""
 import hashlib
 import io
+import json
 import os
 import re
 import shlex
 import subprocess
 import tarfile
+import time
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
@@ -39,10 +42,12 @@ def machine(tmp_path):
 printf '%s\\n' "$*" >>"{log}"
 case "$*" in
   "compose version --short") echo "${{FAKE_COMPOSE:-2.30.0}}" ;;
+  *"backend.create_business"*) command cat >>"{log}"; [ -z "${{FAKE_SILENT:-}}" ] || exit 3
+    echo '{{"ok":true,"link":"https://localhost/#password=x"}}'; exit "${{FAKE_REFUSED:-0}}" ;;
   *"setup_page exists") echo "${{FAKE_BUSINESS:-no}}" ;;
   *" ps -aq "*) [ -n "${{FAKE_STOPPED:-}}" ] || echo container ;;
   "inspect container "*) echo running/healthy ;;
-  *" psql "*) read -r query; case "$query" in *version_num*) echo 0020 ;; *pg_roles*) echo 5 ;; *to_regclass*) echo t ;; esac ;;
+  *" psql "*) read -r query; case "$query" in *version_num*) echo 0024 ;; *pg_roles*) echo 5 ;; *to_regclass*) echo t ;; esac ;;
   *"pg_dump"*) echo dump; [ ! -e "${{FAKE_TARGET:-}}" ] || echo "name was reserved" >>"{log}"; exit "${{FAKE_BAD_SAVE:-0}}" ;;
   *"sign-out-all"*) exit "${{FAKE_INTERRUPTED:-0}}" ;;
   *"pg_restore --exit-on-error"*) exit "${{FAKE_BAD_DUMP:-0}}" ;;
@@ -53,9 +58,8 @@ esac
     fake.chmod(0o755)
     settings = tmp_path/'settings.env'
 
-    def run(*command, **env):
-        result = subprocess.run([str(SCRIPT), *command], capture_output=True, text=True, timeout=30,
-                                stdin=subprocess.DEVNULL,
+    def run(*command, stdin='', **env):
+        result = subprocess.run([str(SCRIPT), *command], capture_output=True, text=True, timeout=30, input=stdin,
                                 env={'PATH': f'{tmp_path}/bin:{os.environ["PATH"]}', 'OPENTURN_SKIP_BUILD': '1',
                                      'OPENTURN_SETTINGS_FILE': str(settings), **env})
         values = dict(line.split('=', 1) for line in settings.read_text().splitlines()
@@ -139,6 +143,81 @@ def test_doctor_explains_each_problem(machine, tmp_path):
     assert result.stdout.count('PROBLEM') == result.stdout.count('Fix: ') >= 6
 
 
+def test_doctor_answers_a_program_with_the_same_findings(machine, tmp_path):
+    early = machine('doctor', '--json')[0]
+    assert early.returncode == 1 and early.stderr == '' and 'not installed' in json.loads(early.stdout)['error']
+    machine('install', '--local')
+    settings = tmp_path/'settings.env'
+    settings.write_text(re.sub('(?m)^OPENTURN_SESSION_KEYS=.*', 'OPENTURN_SESSION_KEYS=', settings.read_text()))
+    said, answered = machine('doctor', FAKE_STOPPED='1')[0], machine('doctor', '--json', FAKE_STOPPED='1')[0]
+    found = json.loads(answered.stdout)
+    assert said.returncode == answered.returncode == 1 and found['ok'] is False
+    lines = [{'ok': 'ok       ', 'note': 'note     ', 'problem': 'PROBLEM  '}[c['status']]+c['message']
+             + ('\n         Fix: '+c['fix'] if 'fix' in c else '') for c in found['checks']]
+    assert '\n'.join(lines) == said.stdout.rsplit('\n', 2)[0]
+    assert {c['check'] for c in found['checks']} >= {'docker', 'settings-complete', 'database-prepared', 'db', 'web'}
+    assert all(('fix' in c) == (c['status'] == 'problem') for c in found['checks'])
+    old = json.loads(machine('doctor', '--json', FAKE_COMPOSE='1.0')[0].stdout)
+    assert old['ok'] is False and 'too old' in old['error']
+    assert machine('doctor', '--yaml')[0].returncode == 1
+
+
+def test_the_guide_for_agents_names_every_check():
+    script, guide = SCRIPT.read_text(), (ROOT/'docs/agent-setup.md').read_text()
+    names = set(re.findall(r'\b(?:good|bad|note) ([a-z][a-z0-9-]+) "', script)) | {'db', 'web', 'jobs', 'proxy'}
+    listed = set(re.findall('`([a-z0-9-]+)`', re.search('(?m)^The names are .*', guide).group()))
+    assert names == listed
+
+
+def test_text_becomes_safe_json(tmp_path):
+    function = re.search(r'(?ms)^json\(\) \{.*?^\}', SCRIPT.read_text()).group()
+    for value in ('plain', 'a "quoted" \\ path\\', 'two\nlines\tand a tab', 'Señal & $(id) `id` %s', 'bell\x07'):
+        out = subprocess.run(['bash', '-c', function+'\njson "$1"', 'x', value], capture_output=True, text=True, check=True).stdout
+        assert json.loads(out) == value.replace('\x07', '')
+
+
+def test_doctor_says_how_old_the_last_backup_is(machine, tmp_path):
+    def backup():
+        return next(c for c in json.loads(machine('doctor', '--json')[0].stdout)['checks'] if c['check'] == 'backup')
+    machine('install', '--local')
+    assert backup()['status'] == 'note' and 'No backup' in backup()['message']
+    assert machine('backup', str(tmp_path/'mine.tar'), FAKE_BAD_SAVE='1')[0].returncode == 1
+    assert 'No backup' in backup()['message']  # A failed one does not count.
+    assert machine('backup', str(tmp_path/'mine.tar'))[0].returncode == 0
+    assert backup() == {'check': 'backup', 'status': 'ok', 'message': 'The last backup was made less than a day ago'}
+    for days, status in ((1, 'ok'), (7, 'ok'), (8, 'note')):
+        (tmp_path/'.last-backup').write_text(str(int(time.time())-days*86400-60))
+        assert backup()['status'] == status and f"{days} day{'s'*(days > 1)} ago" in backup()['message']
+    (tmp_path/'.last-backup').write_text('a[$(touch hacked)]')
+    assert 'No backup' in backup()['message']
+    with (tmp_path/'settings.env').open('a') as settings:
+        settings.write('OPENTURN_DB_HOST=postgres.example.com\n')
+    assert 'your own PostgreSQL' in backup()['message']
+
+
+def test_create_business_hands_over_the_file_and_closes_the_setup_page(machine, tmp_path):
+    file = tmp_path/'my business.json'
+    file.write_text('{"name": "From a file"}')
+    early = machine('create-business', str(file), '--json')[0]
+    assert early.returncode == 1 and 'not installed' in json.loads(early.stdout)['error']
+    assert 'create-business' in machine('install', '--local')[0].stdout
+    for given, stdin, sent in (((str(file),), '', 'From a file'), (('-', '--json'), '{"name": "Sent in"}', 'Sent in')):
+        (tmp_path/'docker.log').write_text('')
+        result, _, calls = machine('create-business', *given, stdin=stdin)
+        assert result.returncode == 0 and '#password=x' in result.stdout and sent in calls
+        assert calls.splitlines()[-1].endswith('stop setup-page')
+        assert ('create_business --json' in calls) == ('--json' in given)
+    (tmp_path/'docker.log').write_text('')
+    result, _, calls = machine('create-business', str(file), '--json', FAKE_REFUSED='1')
+    assert result.returncode == 1 and json.loads(result.stdout) and 'stop setup-page' not in calls
+    silent = machine('create-business', str(file), '--json', FAKE_SILENT='1')[0]
+    assert silent.returncode == 1 and './openturn doctor' in json.loads(silent.stdout)['error']
+    assert machine('create-business', str(file), FAKE_SILENT='1')[0].returncode == 3
+    assert './openturn start' in machine('create-business', str(file), FAKE_STOPPED='1')[0].stderr
+    for wrong in ((), (str(file), str(file)), (str(tmp_path/'missing.json'),), (str(tmp_path),), (str(file), '--yaml')):
+        assert machine('create-business', *wrong)[0].returncode == 1
+
+
 @pytest.mark.parametrize('arguments', [
     (), ('--domain',), ('--domain', 'localhost'), ('--domain', 'https://queue.example.com'), ('--domain', '203.0.113.4'),
     ('--domain', 'queue.example.com\nOPENTURN_X=1'), ('--domain', '$(id).example.com'), ('--domain', '-a.example.com'),
@@ -216,7 +295,7 @@ def test_backup_is_private_complete_and_never_overwrites(machine, tmp_path):
     assert (tmp_path/'mine.tar').stat().st_mode & 0o777 == 0o600
     saved = contents(tmp_path/'mine.tar')
     assert list(saved) == ['manifest', 'settings.env', 'database.dump', 'certificates.tar']
-    assert saved['settings.env'] == (tmp_path/'settings.env').read_bytes() and b'schema 0020\n' in saved['manifest']
+    assert saved['settings.env'] == (tmp_path/'settings.env').read_bytes() and b'schema 0024\n' in saved['manifest']
     again, _, _ = machine('backup', str(tmp_path/'mine.tar'))
     assert again.returncode == 1 and 'already exists' in again.stderr
     assert machine('backup')[0].returncode == 0 and len(list((tmp_path/'backups').iterdir())) == 1
@@ -256,7 +335,7 @@ def test_restore_refuses_a_wrong_file_before_touching_anything(machine, tmp_path
     machine('backup', str(good))
     files = contents(good)
     damaged = {**files, 'database.dump': b'damped\n'}
-    newer = {**files, 'manifest': files['manifest'].replace(b'schema 0020', b'schema 9999')}
+    newer = {**files, 'manifest': files['manifest'].replace(b'schema 0024', b'schema 9999')}
     (tmp_path/'text.tar').write_text('not a backup')
     rewrite(tmp_path/'damaged.tar', damaged)
     rewrite(tmp_path/'newer.tar', newer)
@@ -510,6 +589,96 @@ def test_setup_page_creates_the_business_and_administrator_once(setup):
     assert [s['name'] for s in state['services']] == ['Visit'] and state['calendar']['timeZone'] == 'America/Toronto'
     assert [(a['email'], a['role'], a['passwordSet']) for a in accounts.members(store)] == [(email, 'admin', False)]
     assert submit().status_code == 409
+
+
+DESCRIBED = {'name': ' Fictional barbers ', 'administrator': 'owner@example.test', 'timeZone': 'America/Toronto',
+             'openDays': ['Saturday', 'Monday'], 'opens': '09:15', 'closes': '17:30',
+             'changedDates': [{'date': '2027-12-25', 'closed': True, 'reason': 'Christmas'}],
+             'services': [{'name': 'Haircut', 'minutes': 30}, {'name': 'Shave', 'minutes': 15, 'offered': False}],
+             'bays': [{'name': 'Chair 1'}, {'name': 'Chair 2', 'open': False}]}
+
+
+@pytest.fixture
+def described(setup, monkeypatch, capsys):
+    from backend import create_business
+    _, store, _, exists, email = setup
+    monkeypatch.setattr(create_business, 'has_business', exists)
+    for name, value in {'OPENTURN_AUTH_ORIGIN': ORIGIN, 'OPENTURN_TENANT_ID': store.scope['tenant_id'],
+                        'OPENTURN_WORKSPACE_ID': store.scope['workspace_id'],
+                        'OPENTURN_OPERATOR_POSTGRES_URL': 'postgresql+psycopg://owner:hidden@db/openturn'}.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(create_business, 'PostgresStore', lambda *_args, **_kwargs: store)
+
+    def create(*options, raw=None, **changes):
+        source = json.dumps({**DESCRIBED, 'administrator': email, **changes}).encode() if raw is None else raw
+        monkeypatch.setattr('sys.stdin', SimpleNamespace(buffer=io.BytesIO(source)))
+        code = create_business.main(list(options))
+        return code, capsys.readouterr()
+    return create, store, exists, email
+
+
+def test_a_file_creates_the_business_and_administrator_once(described):
+    create, store, exists, email = described
+    code, said = create('--json')
+    result = json.loads(said.out)
+    assert code == 0 and result['ok'] and result['business'] == 'Fictional barbers' and result['administrator'] == email
+    assert re.fullmatch(re.escape(ORIGIN)+r'/#password=[A-Za-z0-9_-]{43}', result['link']) and result['expiresAt']
+    state = store.get()
+    assert (state['calendar']['opening'], state['calendar']['closing'], state['open'], state['close']) == (555, 1050, 9, 18)
+    assert state['calendar']['weekdays'] == [0, 5] and state['calendar']['timeZone'] == 'America/Toronto'
+    assert [(x['date'], x['closed'], x['reason']) for x in state['calendar']['exceptions']] == [('2027-12-25', True, 'Christmas')]
+    assert [(s['name'], s['duration'], s['enabled']) for s in state['services']] == [('Haircut', 30, True), ('Shave', 15, False)]
+    assert [(b['name'], b['staffed']) for b in state['lanes']] == [('Chair 1', True), ('Chair 2', False)]
+    assert [(a['email'], a['role'], a['passwordSet']) for a in accounts.members(store)] == [(email, 'admin', False)]
+    code, said = create('--json')
+    assert code == 1 and 'reset-password' in json.loads(said.out)['error']
+
+
+def test_a_file_that_does_not_fit_creates_nothing_and_says_where(described):
+    create, store, exists, _ = described
+    bay = {'name': 'x'}
+    for changes, field in [({'name': ' '}, 'name'), ({'administrator': 'nobody'}, 'administrator'), ({'timeZone': 'UTC+3'}, 'timeZone'),
+                           ({'openDays': ['Mon']}, 'openDays.0'), ({'opens': '9am'}, 'opens'), ({'closes': '09:00'}, ''),
+                           ({'openDays': ['Monday', 'Monday']}, ''), ({'changedDates': [{'date': '2027-02-30', 'closed': True}]}, ''),
+                           ({'changedDates': [{'date': '2027-02-03', 'closed': False}]}, ''), ({'services': []}, 'services'),
+                           ({'services': [{'name': 'x', 'minutes': 4}]}, 'services.0.minutes'),
+                           ({'services': [{'name': 'x', 'minutes': 5, 'offered': False}]}, ''),
+                           ({'opens': '17:15'}, ''), ({'bays': [bay]*7}, 'bays'), ({'bays': ['x']}, 'bays.0'), ({'password': 'x'}, 'password')]:
+        code, said = create('--json', **changes)
+        problems = json.loads(said.out)['problems']
+        assert code == 1 and field in [p['field'] for p in problems] and all(p['problem'] for p in problems), changes
+    for raw in (b'', b'{', b'\xff', b'[]', b'['*50_000, b' '*100_001):
+        code, said = create('--json', raw=raw)
+        assert code == 1 and json.loads(said.out)['ok'] is False, raw[:9]
+    code, said = create(name='', opens='9am')
+    assert code == 1 and said.out == '' and '  name: ' in said.err and '  opens: Give a 24-hour time' in said.err
+    assert not exists(store)
+
+
+def test_a_taken_address_leaves_no_business_behind(described):
+    create, store, exists, email = described
+    from sqlalchemy import text
+    with store.engine.begin() as c:
+        c.execute(text('INSERT INTO openturn_identity.accounts(account_id,email) VALUES (gen_random_uuid(),:email)'), {'email': email})
+    code, said = create('--json')
+    assert code == 1 and json.loads(said.out)['ok'] is False and not exists(store)
+
+
+def test_a_failure_never_shows_the_database_address(described, monkeypatch):
+    from backend import create_business
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError('postgresql://owner:hidden@db')
+    monkeypatch.setattr(create_business, 'PostgresStore', broken)
+    for options in ((), ('--json',)):
+        code, said = described[0](*options)
+        assert code == 1 and 'hidden' not in said.out+said.err and './openturn doctor' in said.out+said.err
+
+
+def test_the_example_in_the_guide_is_accepted():
+    from backend.create_business import read
+    example = re.search(r'```json\n(\{\n.*?\n\})\n```', (ROOT/'docs/agent-setup.md').read_text(), re.S).group(1)
+    assert read(example.encode()).configuration()['name'] == 'Corner Barbers'
 
 
 def test_setup_page_tells_a_taken_address_by_its_kind_and_shows_only_page_wording(setup, monkeypatch):

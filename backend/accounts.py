@@ -24,6 +24,7 @@ from datetime import timedelta
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
+from .agents import cancel_all
 from .auth import checked_url, provision
 from .domain import Exists, uid
 from .local_identity import LOCAL_ISSUER, digest, normal_email
@@ -137,10 +138,12 @@ def reset_two_step(store, email):
 
 
 def sign_out_all(store):
+    """Ends every sign-in and cancels every agent's key: after a restored backup neither may come back."""
     with store.engine.begin() as c:
         c.execute(text('SELECT actor_id FROM openturn_auth.actors ORDER BY actor_id FOR UPDATE')).all()
         count = c.execute(text('DELETE FROM openturn_auth.sessions WHERE actor_id IS NOT NULL')).rowcount
         c.execute(text('DELETE FROM openturn_identity.sessions'))
+        cancel_all(c)
         return count
 
 

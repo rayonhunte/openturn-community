@@ -5,6 +5,7 @@
 /selfhost/settings.env*
 /selfhost/backups/
 /selfhost/.installed-version
+/selfhost/.last-backup
 /selfhost/.restore-unfinished
 /selfhost/.openturn-work.*/
 /selfhost/mail-authority-*.crt

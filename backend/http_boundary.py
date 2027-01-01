@@ -36,6 +36,9 @@ from .waitlist import clean as clean_waitlist
 from .waitlist import page as waitlist_page
 
 BODY_LIMIT = 16_384
+AGENTS = "/mcp"  # Where outside agents connect; see mcp.py.
+# Where an app that signs in is approved, introduces itself and gets its tokens; see connect.py.
+CONNECT, REGISTER, TOKENS = "/connect", "/connect/register", "/connect/token"
 HOOK = re.compile(r"/hooks/[a-z0-9_-]{1,40}")
 STOP_BODY_LIMIT = 512
 BODY_SECONDS = 5
@@ -74,6 +77,9 @@ SINGLE = {
     "cookie",
     "sec-fetch-site",
     "x-openturn-client",
+    "mcp-protocol-version",
+    "mcp-method",
+    "mcp-name",
 }
 # Set by the self-hosted proxy on every request, replacing anything a visitor sent under this name.
 VISITOR = "x-openturn-client"
@@ -200,7 +206,8 @@ class Boundary:
             else:
                 reject(say("request.host.loopback_demo"), 403)
             path, query = scope["path"], scope.get("query_string", b"")
-            if len(scope.get("raw_path", path.encode())) + len(query) > 2048:
+            # An app's ID is its own signed description, so the approval page's address is longer than others.
+            if len(scope.get("raw_path", path.encode())) + len(query) > (8192 if path == CONNECT else 2048):
                 reject(say("request.target.large"), 414)
             if b"%" in query and re.search(rb"%(?![0-9a-fA-F]{2})", query):
                 reject()
@@ -254,7 +261,9 @@ class Boundary:
                     reject(say("request.origin"), 403)
                 # A provider's delivery callback is the one unauthenticated write: it has no browser origin and
                 # is verified by its signature in the route. A request that does carry an Origin is not one.
-                hook = bool(self.auth and method == "POST" and origin is None and (HOOK.fullmatch(path) or stop))
+                # An agent's request is not a browser's either: its key is checked in the route, and no cookie counts.
+                hook = bool(self.auth and method == "POST" and origin is None
+                            and (HOOK.fullmatch(path) or stop or path in {AGENTS, REGISTER, TOKENS}))
                 if not hook and (self.auth and origin != expected or origin is not None and origin != expected):
                     reject(say("request.origin"), 403)
                 if headers.get("sec-fetch-site") == "cross-site":
@@ -289,6 +298,9 @@ class Boundary:
             if stop and method == "POST":
                 kind = headers.get("content-type", "").split(";")[0].strip().lower()
                 if len(data) > STOP_BODY_LIMIT or data and kind != "application/x-www-form-urlencoded":
+                    reject(say("request.encoding"), 415)
+            elif path == TOKENS and self.auth:
+                if headers.get("content-type", "").split(";")[0].strip().lower() != "application/x-www-form-urlencoded":
                     reject(say("request.encoding"), 415)
             elif data:
                 if headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":

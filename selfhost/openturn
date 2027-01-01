@@ -6,7 +6,13 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 SETTINGS=${OPENTURN_SETTINGS_FILE:-$HERE/settings.env}
 KEPT=$(dirname "$SETTINGS")               # Backups and the running version's name live beside the settings.
 WORK='' RESERVED=''
-trap '[ -z "$WORK" ] || rm -rf "$WORK"; [ -z "$RESERVED" ] || rm -f "$RESERVED"' EXIT
+JSON=''                                    # "asked" once a program wants the answer, "answered" once it has one.
+leave() {
+  [ -z "$WORK" ] || rm -rf "$WORK"
+  [ -z "$RESERVED" ] || rm -f "$RESERVED"
+  [ "$JSON" != asked ] || printf '{"ok":false,"error":"The command stopped before it had an answer. Run it without --json to see why."}\n'
+}
+trap leave EXIT
 UNFINISHED=$KEPT/.restore-unfinished       # Exists while restored data and its settings may not belong together.
 
 usage() {
@@ -20,7 +26,10 @@ Usage: ./openturn COMMAND
     --http-port N            use another port than 80 (--local only)
     --settings-only          write the settings file and stop, so you can edit it first
   status                   Show whether everything is running
+  create-business FILE     Create the business from a file, in place of the setup page
+    --json                   answer in JSON, for a program to read
   doctor                   Look for problems and say how to fix them
+    --json                   answer in JSON, for a program to read
   staff list               List staff accounts
   staff add EMAIL admin|staff
   staff role EMAIL admin|staff
@@ -42,7 +51,15 @@ TEXT
 }
 
 say() { printf '%s\n' "$*"; }
-die() { printf 'Error: %s\n' "$*" >&2; exit 1; }
+json() { # text as a JSON string
+  local text=$1
+  text=${text//\\/\\\\} text=${text//\"/\\\"} text=${text//$'\n'/\\n} text=${text//$'\t'/\\t}
+  printf '"%s"' "$(printf '%s' "$text" | LC_ALL=C tr -d '\000-\037')"
+}
+die() {
+  if [ "$JSON" = asked ]; then JSON=answered; printf '{"ok":false,"error":%s}\n' "$(json "$*")"; else printf 'Error: %s\n' "$*" >&2; fi
+  exit 1
+}
 setting() { sed -n "s/^$1=//p" "${2:-$SETTINGS}" | tail -n 1; }
 external() { [ -n "$(setting OPENTURN_DB_HOST)" ]; }
 mails() { [ -n "$(setting OPENTURN_SMTP_HOST)" ]; }
@@ -210,6 +227,31 @@ install() {
   say ""
   [ "$(setting OPENTURN_CERTIFICATE)" = acme ] || say "Your browser will warn about the certificate. To stop that, run: ./openturn certificate"
   say "If the link stops working, run ./openturn install again for a new one."
+  say "To describe the business in a file instead: ./openturn create-business FILE (docs/agent-setup.md)"
+}
+
+create_business() {
+  local file='' how='' result code=0
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --json) how=--json ;;
+      -) [ -z "$file" ] || die "Give one file."; file=/dev/stdin ;;
+      -*) die "Unknown option: $1" ;;
+      *) [ -z "$file" ] || die "Give one file."; file=$1 ;;
+    esac
+    shift
+  done
+  [ -n "$file" ] || die "Use: ./openturn create-business FILE [--json]. FILE describes the business; see docs/agent-setup.md."
+  [ -r "$file" ] && [ ! -d "$file" ] || die "$file cannot be read."
+  installed; need_docker; consistent
+  # Nothing before the command itself may read standard input: the description can be there.
+  external || [ "$(state db </dev/null)" = running/healthy ] || die "OpenTurn is not running. Run: ./openturn start"
+  result=$(compose run --rm --no-deps -T setup python -m backend.create_business $how <"$file" 2> >(grep -v '^ *Container ' >&2)) || code=$?
+  [ -n "$result" ] || { [ -n "$JSON" ] && die "The command could not run. Run: ./openturn doctor"; [ "$code" -ne 0 ] || code=1; return "$code"; }
+  JSON=${JSON:+answered}
+  say "$result"
+  [ "$code" -eq 0 ] || return "$code"
+  compose --profile setup stop setup-page </dev/null >/dev/null 2>&1 || true   # Its link has nothing left to do.
 }
 
 staff() {
@@ -351,6 +393,7 @@ save() { # file
     || die "The backup could not be written. Is the disk full?"
   mv "$dir/backup" "$file" || die "The backup could not be moved to $file."
   RESERVED=''
+  date +%s >"$KEPT/.last-backup" || true
   rm -rf "$dir"
 }
 
@@ -470,7 +513,7 @@ SQL
   launch || die "The data was restored, but OpenTurn did not start. Run ./openturn doctor. $undo"
   sql postgres <<<'DROP DATABASE IF EXISTS openturn_replaced WITH (FORCE)' 2>/dev/null || true
   say "Restored. OpenTurn is running at $(setting OPENTURN_ORIGIN)"
-  say "Everyone must sign in again. Check ./openturn staff list: access removed after the backup is back."
+  say "Everyone must sign in again, and AI agents need new keys. Check ./openturn staff list: access removed after the backup is back."
   ! mails || say "Email to customers is off. When you are ready: ./openturn email on"
 }
 
@@ -507,10 +550,17 @@ upgrade() {
   exit 1
 }
 
-PROBLEMS=0
-good() { printf 'ok       %s\n' "$1"; }
-bad() { printf 'PROBLEM  %s\n         Fix: %s\n' "$1" "$2"; PROBLEMS=$((PROBLEMS+1)); }
-note() { printf 'note     %s\n' "$1"; }
+PROBLEMS=0 CHECKS=''
+checked() { # status, check, message, fix
+  CHECKS+="${CHECKS:+,}{\"check\":$(json "$2"),\"status\":\"$1\",\"message\":$(json "$3")${4:+,\"fix\":$(json "$4")}}"
+}
+# Each names what was checked first. Programs read that name, so it stays the same when the wording changes.
+good() { if [ -n "$JSON" ]; then checked ok "$1" "$2"; else printf 'ok       %s\n' "$2"; fi; }
+note() { if [ -n "$JSON" ]; then checked note "$1" "$2"; else printf 'note     %s\n' "$2"; fi; }
+bad() {
+  PROBLEMS=$((PROBLEMS+1))
+  if [ -n "$JSON" ]; then checked problem "$1" "$2" "$3"; else printf 'PROBLEM  %s\n         Fix: %s\n' "$2" "$3"; fi
+}
 state() { # service -> running/healthy, or why not
   local id; id=$(compose --profile setup ps -aq "$1" 2>/dev/null | head -n 1)
   [ -n "$id" ] || { printf missing; return; }
@@ -518,33 +568,34 @@ state() { # service -> running/healthy, or why not
 }
 
 doctor() {
+  case "$#/${1:-}" in 0/|1/--json) ;; *) die "Use: ./openturn doctor [--json]" ;; esac
   installed
   need_docker
-  good "Docker and Docker Compose"
+  good docker "Docker and Docker Compose"
   local mode name origin host port service found addresses mine
-  [ ! -f "$UNFINISHED" ] || bad "A restore did not finish" "$(command cat "$UNFINISHED")"
+  [ ! -f "$UNFINISHED" ] || bad restore "A restore did not finish" "$(command cat "$UNFINISHED")"
   mode=$(stat -c %a "$SETTINGS" 2>/dev/null || stat -f %Lp "$SETTINGS")
-  case $mode in 600|400) good "Settings file is private" ;; *) bad "Other people on this machine may be able to read the settings file" "chmod 600 $SETTINGS" ;; esac
+  case $mode in 600|400) good settings-private "Settings file is private" ;; *) bad settings-private "Other people on this machine may be able to read the settings file" "chmod 600 $SETTINGS" ;; esac
   for name in $(sed -n 's/^\(OPENTURN_[A-Z_]*\)=.*/\1/p' "$HERE/settings.example.env"); do
-    [ -n "$(setting "$name")" ] || bad "$name is empty" "fill it in as $HERE/settings.example.env describes, then ./openturn start"
+    [ -n "$(setting "$name")" ] || bad settings-complete "$name is empty" "fill it in as $HERE/settings.example.env describes, then ./openturn start"
   done
   name=$(mail_authority)
-  [ -z "$name" ] || [ -f "$name" ] || bad "The mail server's certificate file $name is missing" "put it there, or correct OPENTURN_SMTP_CA_FILE in $SETTINGS, then ./openturn start"
+  [ -z "$name" ] || [ -f "$name" ] || bad mail-certificate "The mail server's certificate file $name is missing" "put it there, or correct OPENTURN_SMTP_CA_FILE in $SETTINGS, then ./openturn start"
   origin=$(setting OPENTURN_ORIGIN) host=$(setting OPENTURN_HOSTNAME) port=$(setting OPENTURN_HTTPS_PORT)
-  [ "$origin" = "https://$host" ] || [ "$origin" = "https://$host:$port" ] || bad "The address, host name and port in the settings do not match" "make OPENTURN_ORIGIN https://HOSTNAME, plus :PORT unless it is 443"
+  [ "$origin" = "https://$host" ] || [ "$origin" = "https://$host:$port" ] || bad address "The address, host name and port in the settings do not match" "make OPENTURN_ORIGIN https://HOSTNAME, plus :PORT unless it is 443"
 
   found=$(state setup)
-  [ "$found" = exited/0 ] && good "Database is prepared" || bad "Preparing the database did not finish ($found)" "./openturn logs setup, then ./openturn start"
+  [ "$found" = exited/0 ] && good database-prepared "Database is prepared" || bad database-prepared "Preparing the database did not finish ($found)" "./openturn logs setup, then ./openturn start"
   local services=(db web jobs proxy)
-  if external; then services=(web jobs proxy); note "The database is your own server at $(setting OPENTURN_DB_HOST)"; fi
+  if external; then services=(web jobs proxy); note database "The database is your own server at $(setting OPENTURN_DB_HOST)"; fi
   for service in "${services[@]}"; do
     found=$(state "$service")
     case $service/$found in
-      */running/healthy) good "$service is running" ;;
-      jobs/running/unhealthy) bad "Cleanup and sending jobs are failing" "./openturn logs jobs" ;;
-      */running/starting) note "$service is still starting; run this again in a minute" ;;
-      proxy/created*|proxy/exited*|proxy/restarting*) bad "The proxy could not start ($found); another program may be using port $port or $(setting OPENTURN_HTTP_PORT)" "stop that program, then ./openturn start" ;;
-      *) bad "$service is not running ($found)" "./openturn start, then ./openturn logs $service" ;;
+      */running/healthy) good "$service" "$service is running" ;;
+      jobs/running/unhealthy) bad jobs "Cleanup and sending jobs are failing" "./openturn logs jobs" ;;
+      */running/starting) note "$service" "$service is still starting; run this again in a minute" ;;
+      proxy/created*|proxy/exited*|proxy/restarting*) bad proxy "The proxy could not start ($found); another program may be using port $port or $(setting OPENTURN_HTTP_PORT)" "stop that program, then ./openturn start" ;;
+      *) bad "$service" "$service is not running ($found)" "./openturn start, then ./openturn logs $service" ;;
     esac
   done
 
@@ -552,12 +603,12 @@ doctor() {
     if command -v getent >/dev/null; then
       addresses=$(getent ahostsv4 "$host" | cut -d ' ' -f 1 | sort -u | tr '\n' ' ') || true
       mine=" $(hostname -I 2>/dev/null || true)"
-      if [ -z "${addresses// }" ]; then bad "$host does not point anywhere" "add an A record for $host with this machine's public IPv4 address"
+      if [ -z "${addresses// }" ]; then bad domain "$host does not point anywhere" "add an A record for $host with this machine's public IPv4 address"
       else
         found=no; for name in $addresses; do case $mine in *" $name "*) found=yes ;; esac; done
-        [ $found = yes ] && good "$host points to this machine" || note "$host points to $addresses; check that this is your public address and that ports 80 and 443 are forwarded here"
+        [ $found = yes ] && good domain "$host points to this machine" || note domain "$host points to $addresses; check that this is your public address and that ports 80 and 443 are forwarded here"
       fi
-      [ -z "$(getent ahostsv6 "$host" 2>/dev/null | grep -v '::ffff:' || true)" ] || bad "$host also has an IPv6 address, which OpenTurn does not answer on" "remove the AAAA record"
+      [ -z "$(getent ahostsv6 "$host" 2>/dev/null | grep -v '::ffff:' || true)" ] || bad domain-ipv6 "$host also has an IPv6 address, which OpenTurn does not answer on" "remove the AAAA record"
     fi
   fi
   if command -v curl >/dev/null && [ "$(state proxy)" = running/healthy ]; then
@@ -569,32 +620,49 @@ doctor() {
     fi
     if result=$(curl "${options[@]}" --write-out '%{http_code}' "$origin/ready" 2>&1); then
       case $result in
-        200) good "The app answers at $origin" ;;
-        *) bad "The app answers, but is not ready (status $result)" "./openturn logs web db" ;;
+        200) good app "The app answers at $origin" ;;
+        *) bad app "The app answers, but is not ready (status $result)" "./openturn logs web db" ;;
       esac
     else
       case $result in
-        *certificate*|*SSL*|*TLS*) bad "There is no valid certificate for $host yet" "check the domain points here and ports 80 and 443 are open to the internet, then ./openturn logs proxy" ;;
-        *) bad "The app does not answer at $origin" "./openturn logs proxy web" ;;
+        *certificate*|*SSL*|*TLS*) bad certificate "There is no valid certificate for $host yet" "check the domain points here and ports 80 and 443 are open to the internet, then ./openturn logs proxy" ;;
+        *) bad app "The app does not answer at $origin" "./openturn logs proxy web" ;;
       esac
     fi
     [ -z "$root" ] || rm -f "$root"
   fi
   if command -v timedatectl >/dev/null; then
-    [ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null)" = yes ] && good "The clock is synchronized" || note "The clock may not be synchronized; authenticator codes fail when it is more than 30 seconds wrong"
+    [ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null)" = yes ] && good clock "The clock is synchronized" || note clock "The clock may not be synchronized; authenticator codes fail when it is more than 30 seconds wrong"
   fi
-  mails || note "No mail server is set, so customers cannot be emailed"
+  local last age
+  last=$(command cat "$KEPT/.last-backup" 2>/dev/null) || true
+  if external; then note backup "OpenTurn does not back up your own PostgreSQL; use that server's own tools"
+  elif [[ $last =~ ^[0-9]{1,12}$ ]]; then
+    age=$(( ($(date +%s) - last) / 86400 ))
+    case $age in 0) last="less than a day ago" ;; 1) last="1 day ago" ;; *) last="$age days ago" ;; esac
+    [ "$age" -le 7 ] && good backup "The last backup was made $last" || note backup "The last backup was made $last; to make one now: ./openturn backup"
+  else note backup "No backup has been recorded; to make one: ./openturn backup"; fi
+  mails || note mail "No mail server is set, so customers cannot be emailed"
+  if [ -n "$JSON" ]; then
+    JSON=answered
+    [ "$PROBLEMS" -eq 0 ] && printf '{"ok":true,"checks":[%s]}\n' "$CHECKS" || { printf '{"ok":false,"checks":[%s]}\n' "$CHECKS"; return 1; }
+    return
+  fi
   [ "$PROBLEMS" -eq 0 ] && say "No problems found." || { say "$PROBLEMS problem(s) found."; return 1; }
 }
 
 command=${1:-help}
 [ $# -eq 0 ] || shift
+case $command in doctor|create-business)
+  for word in "$@"; do [ "$word" != --json ] || JSON=asked; done ;;
+esac
 case $command in
   install) install "$@" ;;
   staff) staff "$@" ;;
   email) email "$@" ;;
   certificate) certificate "$@" ;;
-  doctor) doctor ;;
+  create-business) create_business "$@" ;;
+  doctor) doctor "$@" ;;
   status) installed; need_docker; say "$(setting OPENTURN_ORIGIN)"; compose ps ;;
   logs) installed; compose --profile setup logs --no-color --tail 100 "$@" ;;
   start) installed; need_docker; consistent; build; up; say "OpenTurn is running at $(setting OPENTURN_ORIGIN)" ;;

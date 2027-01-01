@@ -47,6 +47,13 @@ def has_business(store):
         return c.execute(text('SELECT EXISTS (SELECT FROM openturn.workspaces)')).scalar_one()
 
 
+def create_business(store, business, email):
+    """One transaction: there is never a business without someone who can sign in to it. Returns their one-time link."""
+    link = {}
+    store.initialize(business, also=lambda c: link.update(accounts.create(c, store.scope, email, 'admin')))
+    return link
+
+
 def create_setup_app(store, origin, code_digest, finished):
     app = FastAPI(docs_url=None, openapi_url=None, redoc_url=None)
     # The same host, origin, body and proxy rules as the app itself. A 160-bit code needs no guess limit.
@@ -73,11 +80,8 @@ def create_setup_app(store, origin, code_digest, finished):
                                 status_code=403)
         if has_business(store):
             return JSONResponse({'error': say('setup.exists')}, status_code=409)
-        created = {}
         try:
-            # One transaction: there is never a business without someone who can sign in to it.
-            store.initialize(body.business.model_dump(), also=lambda c: created.update(
-                accounts.create(c, store.scope, body.email, 'admin')))
+            created = create_business(store, body.business.model_dump(), body.email)
         except ValueError as error:
             # Only a refusal worded for a page is shown as it is; anything else was written for the operator.
             exists = isinstance(error, Exists)

@@ -254,6 +254,19 @@ def test_worker_sends_once_and_records_the_provider_id(ready, sender):
     assert worker.run()["claimed"] == 0 and len(adapter.sent) == 1
 
 
+def test_a_finished_run_is_noted_for_the_health_check(ready, sender):
+    a, _ = ready
+
+    def noted():
+        with a.engine.begin() as c:
+            return c.execute(text("SELECT at FROM openturn.job_successes WHERE job='messages'")).scalar_one_or_none()
+    before, (worker, _adapter) = noted(), sender[0]()
+    worker.run()
+    first = noted()
+    worker.run()
+    assert first is not None and (before is None or before < first) and first < noted()
+
+
 def test_temporary_failures_back_off_then_give_up(ready, sender):
     a, _ = ready
     _, message = queued(a)

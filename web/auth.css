@@ -7,3 +7,5 @@ footer.app-notice{display:block;max-width:none;margin:0;padding:12px 24px;border
 .brand-powered{display:block;margin-top:2px;font-size:12px;letter-spacing:.02em;color:#4c6356}
 .brand-settings input[type=color]{width:72px;min-height:44px;padding:2px}
 .brand-preview{margin:0}.brand-preview span{display:inline-block;max-width:100%;padding:10px 16px;border-radius:10px;color:#fff;font-weight:650;overflow-wrap:anywhere}
+.secure-app .connect-host strong{font-size:22px;overflow-wrap:anywhere}
+#agents-apps{margin:12px 0 24px}

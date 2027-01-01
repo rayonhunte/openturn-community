@@ -15,7 +15,7 @@ BACKEND = Path(__file__).resolve().parent.parent / 'backend'
 CATALOGUE = {'text.py', 'text_en.py', 'text_en_access.py', 'text_en_desk.py'}
 # Read by whoever runs the install, or shown only on HunteInvest's hosted demo site: these stay English.
 OPERATOR = {
-    '__main__.py', 'accounts.py', 'auth_cli.py', 'jobs.py', 'notify.py', 'notify_admin.py', 'pg_cli.py',
+    '__main__.py', 'accounts.py', 'auth_cli.py', 'create_business.py', 'jobs.py', 'notify.py', 'notify_admin.py', 'pg_cli.py',
     'pg_config.py', 'resend.py', 'runtime.py', 'selfhost.py', 'smtp.py', 'workspace_cli.py',  # commands, startup
     'about.py', 'configuration.py', 'demo_hosting.py', 'waitlist.py',  # the hosted demo site and its sample data
 }

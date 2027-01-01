@@ -31,6 +31,7 @@ MAIL = 'openturn-issue3-mail'
 PORTS = (55432, 55435, 55436)
 IMAGES = ['postgres:17-alpine', 'public.ecr.aws/supabase/gotrue:v2.196.0',
           'public.ecr.aws/supabase/mailpit:v1.30.2']
+MIRRORS = {}  # The other names an image may have been downloaded under; the digest is the same.
 
 
 def docker(*args, input=None):
@@ -56,6 +57,16 @@ def wait(fn):
     raise RuntimeError('Disposable service did not become ready within 40 seconds.')
 
 
+def image_id(image):
+    *others, last = [image, *MIRRORS.get(image, [])]
+    for name in others:
+        try:
+            return json.loads(docker('image', 'inspect', name))[0]['Id']
+        except RuntimeError:
+            pass
+    return json.loads(docker('image', 'inspect', last))[0]['Id']
+
+
 def start():
     if MANIFEST.exists():
         raise RuntimeError('A service manifest already exists; stop its verified owned services first.')
@@ -69,7 +80,7 @@ def start():
             # service and Docker's proxy binds through them, so only a real listener may fail this probe.
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             sock.bind(('127.0.0.1', port))
-    images = [json.loads(docker('image', 'inspect', image))[0]['Id'] for image in IMAGES]
+    images = [image_id(image) for image in IMAGES]
     DIRECTORY.mkdir(parents=True, exist_ok=True)
     password, legacy_secret = secrets.token_urlsafe(32), secrets.token_urlsafe(48)
     private = ec.generate_private_key(ec.SECP256R1())

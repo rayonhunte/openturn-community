@@ -2,6 +2,8 @@
 import os
 import re
 
+VERSION = '0.2.0'  # The same as package.json, which the running app does not carry.
+
 # The public repository. A release is not prepared without it.
 SOURCE_URL = 'https://github.com/rayonhunte/openturn-community'
 URL = re.compile(r'https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?(?:/[A-Za-z0-9._~/%@+-]*)?')

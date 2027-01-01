@@ -303,7 +303,8 @@ class Auth:
             if c.execute(text("""SELECT count(*) FROM pg_class t JOIN pg_namespace n ON n.oid=t.relnamespace
                 WHERE n.nspname='openturn_auth' AND t.relname IN
                 ('actors','memberships','sessions','throttles','publications','guest_sessions','guest_grants',
-                 'guest_links','guest_receipts','guest_creations') AND t.relrowsecurity AND t.relforcerowsecurity""")).scalar_one() != 10:
+                 'guest_links','guest_receipts','guest_creations','agent_keys','agent_changes',
+                 'agent_apps','agent_codes','agent_tokens') AND t.relrowsecurity AND t.relforcerowsecurity""")).scalar_one() != 15:
                 raise ValueError('Secure runtime requires enforced authentication row security.')
         if hasattr(self.provider, 'validate_runtime'):
             self.provider.validate_runtime()
@@ -429,6 +430,7 @@ class Auth:
                     'workspaces': (workspaces := self.memberships(c, row['actor_id'])),
                     'brand': brand.of_session(c, scope) if workspaces else None,
                     'team': role == 'admin' and self.config.provider == 'local',
+                    'agents': role == 'admin',
                     'factors': row['factors'], 'csrf': self.csrf(token),
                     'serverNow': int(now.timestamp()*1000),
                     'mfaExpiresAt': int((row['admission_at']+PENDING).timestamp()*1000) if pending or row['tenant_id'] is None else None,

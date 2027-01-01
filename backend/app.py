@@ -205,6 +205,12 @@ def create_app(store: Store | None = None, *, auth=None, assets_dir: Path | None
         install_auth_routes(app, auth)
         from .brand import install_brand_routes
         install_brand_routes(app, auth)
+        from .agents import install_agent_routes
+        from .mcp import install_mcp_route
+        install_agent_routes(app, auth)
+        install_mcp_route(app, auth)
+        from .connect import install_connect_routes
+        install_connect_routes(app, auth, lambda: HTMLResponse(shell()))
         if auth.config.provider == 'local':
             from .team import install_team_routes
             install_team_routes(app, auth)

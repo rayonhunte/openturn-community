@@ -44,7 +44,7 @@ test('a translation that names wording or parts no page has is refused whole',()
 // The pages whose wording has been moved to the catalogue: everything a customer or a self-hosted business's
 // staff can see. The demo's own desk, tours and start page (main.tsx, tour.tsx, start.tsx) are moved later.
 const MOVED=['guest.tsx','guest-workspace.tsx','workflow.tsx','about.tsx','brand.tsx','network.ts','messages.tsx','business-calendar.tsx',
- 'auth.tsx','team.tsx','setup.tsx','sandbox.tsx'];
+ 'auth.tsx','team.tsx','agents.tsx','setup.tsx','sandbox.tsx'];
 // The notice the license keeps unchanged in every language, a command to type, and names that are data, not wording.
 const KEPT=new Set(['OpenTurn by HunteInvest ·','./openturn install','Tab','Universal','Zulu','Greenwich']);
 const SILENT=new Set(['className','type','role','id','href','target','rel','key','autoComplete','htmlFor']);

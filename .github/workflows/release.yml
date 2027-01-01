@@ -1,0 +1,24 @@
+name: Release page
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  page:
+    if: github.repository == 'rayonhunte/openturn-community'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Turn the tag and its message into a release page
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then echo 'It has a page already.'; exit 0; fi
+          tag=$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq 'select(.object.type == "tag").object.sha')
+          if [ -z "$tag" ]; then echo 'This tag has no message: write its page by hand.'; exit 0; fi
+          gh api "repos/$GH_REPO/git/tags/$tag" --jq .message > message
+          tail -n +3 message > notes
+          gh release create "$TAG" --verify-tag --title "$(head -n 1 message)" --notes-file notes

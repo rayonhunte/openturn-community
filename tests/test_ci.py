@@ -652,3 +652,57 @@ def test_an_image_download_is_tried_again_and_a_lasting_failure_still_stops_the_
     with pytest.raises(CheckFailed):
         integration.pull_image("pinned", "image-1", tmp_path, {})
     assert len(tried) == 4
+
+
+def test_a_refused_image_comes_from_another_registry_under_the_same_digest(tmp_path, monkeypatch):
+    mirrors = integration.TOOLCHAIN["image_mirrors"]
+    pinned = integration.TOOLCHAIN["images"].values()
+    for image, others in mirrors.items():
+        assert image in pinned and others
+        registries = {name.split("/")[0] if "." in name.split("/")[0] else "docker.io" for name in (image, *others)}
+        assert len(registries) == len(others) + 1
+        assert {name.partition("@")[2] for name in others} == {image.partition("@")[2]}
+    image, others = next(iter(mirrors.items()))
+    tried, pauses, refused = [], [], {image}
+
+    def run(args, label, directory, *, env=None):
+        tried.append((args[-1], label))
+        if args[-1] in refused:
+            raise CheckFailed(label)
+
+    monkeypatch.setattr(integration, "run", run)
+    monkeypatch.setattr(integration.time, "sleep", pauses.append)
+    integration.pull_image(image, "image-1", tmp_path, {})
+    assert tried == [(image, "image-1"), (others[0], "image-1-mirror-1")] and pauses == []
+    refused.update(others)
+    with pytest.raises(CheckFailed):
+        integration.pull_image(image, "image-1", tmp_path, {})
+    assert pauses == [10, 30, 60] and len(tried) == 2 + 4 * (1 + len(others))
+
+
+def test_the_services_start_from_an_image_that_came_from_another_registry(tmp_path, monkeypatch):
+    service = integration.services_module(ROOT / "evidence/ci-private/unit-only")
+    image, others = next(iter(service.MIRRORS.items()))
+    assert image in service.IMAGES
+    held = {others[-1]}
+
+    def docker(*args):
+        if args[-1] not in held:
+            raise RuntimeError("absent")
+        return json.dumps([{"Id": "id of " + args[-1]}])
+
+    monkeypatch.setattr(service, "docker", docker)
+    assert service.image_id(image) == "id of " + others[-1]
+    held.add(image)
+    assert service.image_id(image) == "id of " + image
+    held.clear()
+    with pytest.raises(RuntimeError):
+        service.image_id(image)
+
+
+def test_a_failed_container_check_names_its_step_and_nothing_else(tmp_path, capsys):
+    integration.container_step(tmp_path)
+    (tmp_path / "container-validation.log").write_text(
+        "image-web: passed\nselfhost-smoke: failed (secret)\npassword: failed\n")
+    integration.container_step(tmp_path)
+    assert capsys.readouterr().out == "container-validation: stopped in selfhost-smoke\n"

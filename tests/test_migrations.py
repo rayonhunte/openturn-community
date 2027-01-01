@@ -51,7 +51,7 @@ def test_generated_offline_sql_applies_to_disposable_postgres(postgres_url):
         with engine.connect().execution_options(isolation_level="AUTOCOMMIT", no_parameters=True) as connection:
             # A SQL file has no DBAPI parameters; otherwise Psycopg parses literal percent signs as placeholders.
             connection.exec_driver_sql(offline_sql(url))
-            assert connection.execute(text("SELECT version_num FROM openturn.alembic_version")).scalar_one() == "0020"
+            assert connection.execute(text("SELECT version_num FROM openturn.alembic_version")).scalar_one() == "0024"
         real = 1792575000000
         store = PostgresStore(url, uid(), uid(), clock_source=lambda: real)
         fixture = initial(real=real)
@@ -477,7 +477,7 @@ def test_migrations_run_as_a_createrole_owner_without_superuser(postgres_url):
                 assert c.execute(text("SELECT to_char(finished_at,'DD') FROM openturn.tickets "
                                       "WHERE workspace_id=:workspace_id ORDER BY number"), scope).scalars().all() == ['05', '03', None]
         with engine.begin() as c:
-            assert c.execute(text("SELECT version_num FROM openturn.alembic_version")).scalar_one() == "0020"
+            assert c.execute(text("SELECT version_num FROM openturn.alembic_version")).scalar_one() == "0024"
             assert not c.execute(text("SELECT rolsuper FROM pg_roles WHERE rolname=current_user")).scalar_one()
     finally:
         data_engine.dispose()

@@ -152,7 +152,7 @@ def test_normalized_schema_and_explicit_migrations(pg):
         columns = connection.execute(text("SELECT column_name FROM information_schema.columns "
                                           "WHERE table_schema='openturn' AND table_name='workspaces'")).scalars().all()
         assert "data" not in columns
-        assert connection.execute(text("SELECT version_num FROM openturn.alembic_version")).scalar_one() == "0020"
+        assert connection.execute(text("SELECT version_num FROM openturn.alembic_version")).scalar_one() == "0024"
         assert connection.execute(text("SELECT extname FROM pg_extension WHERE extname='btree_gist'")).scalar_one()
     with pytest.raises(ValueError, match="populated"):
         pg.import_fixture(domain.initial(real=REAL))

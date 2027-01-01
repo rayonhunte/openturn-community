@@ -92,6 +92,9 @@ class Budgets:
             "guest-command": (30, 300, 600, 60),
             "link": (10, 120, 240, 300),
             "create": (10, 100, 300, 3600),
+            "agent": (60, 300, 600, 60),  # Per key; its own pool, so an agent never uses up the staff's.
+            # Each change keeps a record for 48 hours, and staff need room for theirs (GENERAL_RECEIPTS).
+            "agent-change": (60, 60, 120, 3600),
         }
         actor, workspace, tenant, seconds = profile[action]
         specs = [

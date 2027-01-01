@@ -6,7 +6,7 @@ import os
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 
-REVISION = "0020"
+REVISION = "0024"
 
 
 def local_url(value: str):

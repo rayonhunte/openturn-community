@@ -115,13 +115,16 @@ def test_nobody_can_change_their_own_access_so_an_administrator_always_remains(o
 def test_two_administrators_cannot_remove_each_other(office):
     first, second = office.admin(), office.admin()
     ids = [office.id(second.email), office.id(first.email)]
+    # Prepared first: once one of them is demoted, the other's session no longer gives out what a request needs.
+    prepared = [headers(office.world.auth, who.client) for who in (first, second)]
     start = threading.Barrier(2)
 
-    def demote(who, target):
+    def demote(who, sent, target):
         start.wait()
-        return office.change(who, 'role', member=target, role='staff').status_code
+        return who.client.post('/api/team', headers=sent, json={
+            'action': 'role', 'member': target, 'role': 'staff'}).status_code
     with ThreadPoolExecutor(2) as pool:
-        codes = sorted(pool.map(demote, (first, second), ids))
+        codes = sorted(pool.map(demote, (first, second), prepared, ids))
     assert codes[0] == 200 and codes[1] in {401, 403}
     assert office.world.sql("""SELECT count(*) AS n FROM openturn_auth.memberships
         WHERE tenant_id=:tenant_id AND role='admin'""", **office.world.owner.scope)[0]['n'] == 1
