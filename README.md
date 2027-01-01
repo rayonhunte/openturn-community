@@ -24,6 +24,7 @@ The pictures show the demo and its fictional bike shop.
 - Staff desk, a Team screen for accounts, and settings where an administrator adds, changes and removes services and bays
 - Customer tickets that keep working on their phone, with optional email updates
 - A public board that shows ticket numbers only, never names
+- AI agents, if you let them: yours can tell you how long the wait is, or change services, hours and staff. [Connect one](#connect-an-ai-agent)
 - Your business's own name and colour on staff and customer pages, with "Powered by OpenTurn" in small letters
 - English pages and emails, with a draft Spanish translation and a file you can translate into other languages
 - Administrators sign in with a password and an authenticator app
@@ -47,6 +48,20 @@ cd openturn/selfhost
 It asks how people will reach it, starts everything, and prints a link to create your business. With a domain, customers can join from their own phones. Without one, it works on your own network.
 
 **[Self-hosting guide](docs/self-hosting.md)**: what you need, staff accounts, email, backups and upgrades.
+
+## Connect an AI agent
+
+OpenTurn has its own MCP server, so an AI agent can answer "how long is the wait?" or close the shop early on Friday for you. It is off until you turn it on, and the demo does not have it.
+
+1. Sign in as an administrator, open **Agents** and make a key. It only reads, unless you also let it change services, bays and hours, or staff accounts.
+2. In your agent, add an MCP server over HTTP with the address shown on that page, `https://your-address/mcp`, and the header `Authorization: Bearer YOUR-KEY`. The agent has to reach that address and trust its certificate.
+
+An agent never sees a customer's email address and cannot call or cancel a ticket. Its changes are listed on the same page, and cancelling the key stops it at once.
+
+- **On a phone:** an assistant app can [sign in instead of using a key](docs/accounts.md#apps-that-sign-in). This has not been tried with a real phone app yet.
+- **For the install itself:** an agent that can run commands can [set up OpenTurn and create your business](docs/agent-setup.md).
+
+**[What an agent can and cannot do](docs/accounts.md#keys-for-ai-agents)**
 
 ## Try the demo first
 
